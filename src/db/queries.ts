@@ -1,0 +1,275 @@
+import { initDB, Goal, GoalLog, Note } from './schema';
+
+export const generateId = () => crypto.randomUUID();
+
+// Goals
+export const getGoals = async (): Promise<Goal[]> => {
+  const db = await initDB();
+  return db.getAll('goals');
+};
+
+export const addGoal = async (goal: Omit<Goal, 'id' | 'created_at'>): Promise<Goal> => {
+  const db = await initDB();
+  const newGoal: Goal = {
+    ...goal,
+    id: generateId(),
+    created_at: new Date().toISOString(),
+  };
+  await db.add('goals', newGoal);
+  return newGoal;
+};
+
+export const updateGoal = async (id: string, updates: Partial<Omit<Goal, 'id' | 'created_at'>>): Promise<void> => {
+  const db = await initDB();
+  const goal = await db.get('goals', id);
+  if (goal) {
+    await db.put('goals', { ...goal, ...updates });
+  }
+};
+
+export const updateGoalStatus = async (id: string, status: 'active' | 'completed'): Promise<void> => {
+  const db = await initDB();
+  const goal = await db.get('goals', id);
+  if (goal) {
+    goal.status = status;
+    await db.put('goals', goal);
+  }
+};
+
+export const deleteGoal = async (id: string): Promise<void> => {
+  const db = await initDB();
+  // Delete goal
+  await db.delete('goals', id);
+  // Delete all logs for this goal
+  const logs = await db.getAllFromIndex('goal_logs', 'by-goal', id);
+  const tx = db.transaction('goal_logs', 'readwrite');
+  for (const log of logs) {
+    await tx.store.delete(log.id);
+  }
+  await tx.done;
+};
+
+// Goal Logs
+export const getGoalLogs = async (goalId: string): Promise<GoalLog[]> => {
+  const db = await initDB();
+  return db.getAllFromIndex('goal_logs', 'by-goal', goalId);
+};
+
+export const addGoalLog = async (log: Omit<GoalLog, 'id' | 'created_at'>): Promise<GoalLog> => {
+  const db = await initDB();
+  const newLog: GoalLog = {
+    ...log,
+    id: generateId(),
+    created_at: new Date().toISOString(),
+  };
+  await db.add('goal_logs', newLog);
+  return newLog;
+};
+
+export const deleteGoalLog = async (id: string): Promise<void> => {
+  const db = await initDB();
+  await db.delete('goal_logs', id);
+};
+
+// Notes
+export const getNotes = async (): Promise<Note[]> => {
+  const db = await initDB();
+  return db.getAll('notes');
+};
+
+export const addNote = async (note: Omit<Note, 'id' | 'created_at'>): Promise<Note> => {
+  const db = await initDB();
+  const newNote: Note = {
+    ...note,
+    id: generateId(),
+    created_at: new Date().toISOString(),
+  };
+  await db.add('notes', newNote);
+  return newNote;
+};
+
+export const deleteNote = async (id: string): Promise<void> => {
+  const db = await initDB();
+  await db.delete('notes', id);
+};
+
+// Stats
+export const getStats = async () => {
+  const db = await initDB();
+  let stats = await db.get('stats', 'main');
+  if (!stats) {
+    stats = { id: 'main', completed_goals: 0 };
+    await db.put('stats', stats);
+  }
+  return stats;
+};
+
+export const incrementCompletedGoals = async () => {
+  const db = await initDB();
+  const stats = await getStats();
+  stats.completed_goals += 1;
+  await db.put('stats', stats);
+  return stats;
+};
+export const updateNote = async (id: string, updates: Partial<Omit<Note, 'id' | 'created_at'>>): Promise<void> => {
+  const db = await initDB();
+  const note = await db.get('notes', id);
+  if (note) {
+    await db.put('notes', { ...note, ...updates });
+  }
+};
+import { JournalPage, JournalSettings } from './schema';
+
+export const getJournalPages = async (): Promise<JournalPage[]> => {
+  const db = await initDB();
+  const pages = await db.getAll('journal_pages');
+  return pages.sort((a, b) => a.order_index - b.order_index);
+};
+
+export const addJournalPage = async (content: string, orderIndex: number): Promise<JournalPage> => {
+  const db = await initDB();
+  const newPage: JournalPage = {
+    id: generateId(),
+    order_index: orderIndex,
+    content,
+    created_at: new Date().toISOString()
+  };
+  await db.add('journal_pages', newPage);
+  return newPage;
+};
+
+export const updateJournalPage = async (id: string, content: string): Promise<void> => {
+  const db = await initDB();
+  const page = await db.get('journal_pages', id);
+  if (page) {
+    page.content = content;
+    await db.put('journal_pages', page);
+  }
+};
+
+export const updateJournalPagesOrder = async (pages: JournalPage[]): Promise<void> => {
+  const db = await initDB();
+  const tx = db.transaction('journal_pages', 'readwrite');
+  for (const p of pages) {
+    await tx.store.put(p);
+  }
+  await tx.done;
+};
+
+export const deleteJournalPage = async (id: string): Promise<void> => {
+  const db = await initDB();
+  await db.delete('journal_pages', id);
+};
+
+export const clearJournal = async (): Promise<void> => {
+  const db = await initDB();
+  await db.clear('journal_pages');
+};
+
+export const getJournalSettings = async (): Promise<JournalSettings> => {
+  const db = await initDB();
+  let settings = await db.get('journal_settings', 'main');
+  if (!settings) {
+    settings = {
+      id: 'main',
+      font_family: 'handwriting',
+      font_size: 24,
+      is_bold: false,
+      is_italic: false,
+      paper_type: 'ruled',
+    };
+    await db.put('journal_settings', settings);
+  }
+  return settings;
+};
+
+export const updateJournalSettings = async (updates: Partial<Omit<JournalSettings, 'id'>>): Promise<JournalSettings> => {
+  const db = await initDB();
+  let settings = await getJournalSettings();
+  settings = { ...settings, ...updates };
+  await db.put('journal_settings', settings);
+  return settings;
+};
+
+// Export & Import All Data (Backup & Restore)
+export interface BackupData {
+  version: number;
+  exported_at: string;
+  goals: Goal[];
+  goal_logs: GoalLog[];
+  notes: Note[];
+  journal_pages: JournalPage[];
+  journal_settings: JournalSettings | null;
+  stats: { id: string; completed_goals: number } | null;
+}
+
+export const exportAllData = async (): Promise<BackupData> => {
+  const db = await initDB();
+  const goals = await db.getAll('goals');
+  const goal_logs = await db.getAll('goal_logs');
+  const notes = await db.getAll('notes');
+  const journal_pages = await db.getAll('journal_pages');
+  const journal_settings = (await db.get('journal_settings', 'main')) || null;
+  const stats = (await db.get('stats', 'main')) || null;
+
+  return {
+    version: 1,
+    exported_at: new Date().toISOString(),
+    goals,
+    goal_logs,
+    notes,
+    journal_pages,
+    journal_settings,
+    stats,
+  };
+};
+
+export const importAllData = async (data: BackupData): Promise<void> => {
+  const db = await initDB();
+
+  // Clear existing
+  await db.clear('goals');
+  await db.clear('goal_logs');
+  await db.clear('notes');
+  await db.clear('journal_pages');
+  await db.clear('journal_settings');
+  await db.clear('stats');
+
+  // Populate goals
+  if (data.goals?.length) {
+    const tx = db.transaction('goals', 'readwrite');
+    for (const g of data.goals) await tx.store.put(g);
+    await tx.done;
+  }
+
+  // Populate goal_logs
+  if (data.goal_logs?.length) {
+    const tx = db.transaction('goal_logs', 'readwrite');
+    for (const l of data.goal_logs) await tx.store.put(l);
+    await tx.done;
+  }
+
+  // Populate notes
+  if (data.notes?.length) {
+    const tx = db.transaction('notes', 'readwrite');
+    for (const n of data.notes) await tx.store.put(n);
+    await tx.done;
+  }
+
+  // Populate journal_pages
+  if (data.journal_pages?.length) {
+    const tx = db.transaction('journal_pages', 'readwrite');
+    for (const p of data.journal_pages) await tx.store.put(p);
+    await tx.done;
+  }
+
+  // Populate journal_settings
+  if (data.journal_settings) {
+    await db.put('journal_settings', data.journal_settings);
+  }
+
+  // Populate stats
+  if (data.stats) {
+    await db.put('stats', data.stats);
+  }
+};

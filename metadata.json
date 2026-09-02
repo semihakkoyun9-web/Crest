@@ -1,0 +1,8 @@
+{
+  "name": "Crest: Hedef Takibi ve Günlük",
+  "description": "Tamamen yerel, çevrimdışı çalışan hedef takibi, günlük ve zihinsel detoks uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
