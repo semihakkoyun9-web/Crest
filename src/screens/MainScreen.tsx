@@ -10,7 +10,7 @@ import { DetoxPad } from '../components/detox/DetoxPad';
 import { JournalSheet } from '../components/ui/JournalSheet';
 import { SuccessAlbum } from '../components/timeline/SuccessAlbum';
 import { CONSTANTS } from '../store/constants';
-import { Plus, CheckCircle, Image as ImageIcon, Flame, Shield, Book, X, Search, Database, Download, Upload, Trash2, Edit3, Settings, Lock, KeyRound, Check, FileText, Sparkles, Globe } from 'lucide-react';
+import { Plus, CheckCircle, Image as ImageIcon, Flame, Shield, Book, X, Search, Database, Download, Upload, Trash2, Edit3, Settings, Lock, KeyRound, Check, FileText, Sparkles, Globe, Cloud, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { Haptics } from '../utils/haptics';
 import { Goal } from '../db/schema';
 import { pickImage } from '../utils/fileSystem';
@@ -21,6 +21,7 @@ import confetti from 'canvas-confetti';
 import { requestNotificationPermission } from '../utils/notifications';
 import { exportAllData, importAllData } from '../db/queries';
 import { AppLockScreen } from '../components/ui/AppLockScreen';
+import { useAuthStore } from '../store/useAuthStore';
 
 export const MainScreen: React.FC = () => {
   const { goals, goalLogs, completedGoalsCount, loadGoals, createGoal, updateGoal, deleteGoal, completeGoal, loadLogsForGoal, addLogToGoal, deleteGoalLog } = useGoalStore();
@@ -63,11 +64,18 @@ export const MainScreen: React.FC = () => {
   // App Lock (PIN) States
   const [appPin, setAppPin] = useState<string>(() => localStorage.getItem('crest_app_pin') || '');
   const [isLocked, setIsLocked] = useState<boolean>(() => !!localStorage.getItem('crest_app_pin'));
-  const [settingsTab, setSettingsTab] = useState<'general' | 'language' | 'security' | 'backup' | 'privacy'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'cloud' | 'language' | 'security' | 'backup' | 'privacy'>('general');
   const [currentLang, setCurrentLang] = useState<string>(() => getLocale());
   const [newPinInput, setNewPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+
+  // Firebase Auth & Cloud Sync Store
+  const { user, isSyncing, lastSyncedAt, initAuth, signInWithGoogle, signOut, syncToCloud, syncFromCloud } = useAuthStore();
+
+  useEffect(() => {
+    initAuth();
+  }, [initAuth]);
 
   const handleLanguageChange = (langCode: string) => {
     Haptics.notificationAsync('success');
@@ -587,6 +595,13 @@ export const MainScreen: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => { Haptics.impactAsync('light'); setSettingsTab('cloud'); }}
+                className={`flex-1 py-2 px-3 rounded-lg font-crest text-xs font-bold whitespace-nowrap transition-all flex items-center justify-center gap-1.5 ${settingsTab === 'cloud' ? 'bg-[#5a3518] text-[#f4d093] border border-[#b88a44] shadow' : 'text-[#f4d093]/70 hover:text-[#f4d093]'}`}
+              >
+                <Cloud size={14} /> {t('app.cloudSync')}
+              </button>
+              <button
+                type="button"
                 onClick={() => { Haptics.impactAsync('light'); setSettingsTab('language'); }}
                 className={`flex-1 py-2 px-3 rounded-lg font-crest text-xs font-bold whitespace-nowrap transition-all flex items-center justify-center gap-1.5 ${settingsTab === 'language' ? 'bg-[#5a3518] text-[#f4d093] border border-[#b88a44] shadow' : 'text-[#f4d093]/70 hover:text-[#f4d093]'}`}
               >
@@ -632,7 +647,21 @@ export const MainScreen: React.FC = () => {
                 </div>
 
                 {/* Quick Action Cards in General */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('cloud')}
+                    className="p-3.5 bg-[#FAF4E6] hover:bg-[#F4ECD8] rounded-2xl border border-[#8B5A2B]/40 flex items-center gap-3 text-left transition-all group"
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-[#2C1E16] text-[#f4d093] flex items-center justify-center shrink-0">
+                      <Cloud size={18} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-crest font-bold text-xs text-[#3B2818] uppercase tracking-wider truncate">{t('app.cloudSync')}</h4>
+                      <p className="text-[11px] text-[#7A5C43] truncate">{user ? (user.displayName || user.email) : t('app.notConnected')}</p>
+                    </div>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => setSettingsTab('language')}
@@ -680,6 +709,140 @@ export const MainScreen: React.FC = () => {
                   <Button variant="secondary" onClick={handleLockNow} className="flex items-center justify-center gap-2 !py-3">
                     <Lock size={16} /> {t('app.lockNow')}
                   </Button>
+                )}
+              </div>
+            )}
+
+            {/* TAB: CLOUD SYNC & AUTH */}
+            {settingsTab === 'cloud' && (
+              <div className="space-y-4 animate-fade-in">
+                <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-2 shadow-inner">
+                  <div className="flex items-center justify-between pb-2 border-b border-[#8B5A2B]/20">
+                    <div className="flex items-center gap-2">
+                      <Cloud size={18} className="text-[#8C3123]" />
+                      <span className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18]">{t('app.cloudStatus')}</span>
+                    </div>
+                    <span className={`text-xs px-2.5 py-0.5 rounded-full font-crest font-bold ${user ? 'bg-[#1B4332] text-white' : 'bg-[#8C3123]/20 text-[#8C3123]'}`}>
+                      {user ? t('app.connected') : t('app.notConnected')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#5A381E] leading-relaxed">
+                    {t('app.cloudSyncDesc')}
+                  </p>
+                </div>
+
+                {user ? (
+                  <div className="space-y-4">
+                    {/* User Profile Card */}
+                    <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 flex items-center gap-3.5 shadow-sm">
+                      {user.photoURL ? (
+                        <img src={user.photoURL} alt="Avatar" className="w-12 h-12 rounded-full border-2 border-[#b88a44] shadow-md object-cover" />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-[#3B2818] text-[#f4d093] flex items-center justify-center font-crest font-bold text-lg border-2 border-[#b88a44]">
+                          {user.displayName ? user.displayName.charAt(0).toUpperCase() : 'U'}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[11px] text-[#7A5C43] font-bold uppercase tracking-wider">{t('app.signedInAs')}</p>
+                        <h4 className="font-crest font-bold text-sm text-[#3B2818] truncate">{user.displayName || 'Google Kullanıcısı'}</h4>
+                        <p className="text-xs text-[#5A381E] truncate">{user.email}</p>
+                      </div>
+                    </div>
+
+                    {lastSyncedAt && (
+                      <div className="p-3 bg-[#FAF4E6]/70 rounded-xl border border-[#8B5A2B]/30 flex items-center justify-between text-xs">
+                        <span className="text-[#7A5C43] font-semibold">{t('app.lastSynced')}:</span>
+                        <span className="font-mono text-[#3B2818] font-bold">{new Date(lastSyncedAt).toLocaleString()}</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-2.5 pt-1">
+                      <Button
+                        onClick={async () => {
+                          Haptics.impactAsync('medium');
+                          const ok = await syncToCloud();
+                          if (ok) {
+                            Haptics.notificationAsync('success');
+                            alert(t('app.syncSuccess'));
+                          } else {
+                            Haptics.notificationAsync('error');
+                            alert(t('app.syncError'));
+                          }
+                        }}
+                        disabled={isSyncing}
+                        className="flex items-center justify-center gap-2 !py-3.5"
+                      >
+                        <RefreshCw size={18} className={isSyncing ? 'animate-spin' : ''} />
+                        {isSyncing ? t('app.syncing') : t('app.syncNow')}
+                      </Button>
+
+                      <Button
+                        variant="secondary"
+                        onClick={async () => {
+                          if (confirm(t('app.restoreConfirm'))) {
+                            Haptics.impactAsync('medium');
+                            const ok = await syncFromCloud();
+                            if (ok) {
+                              await loadGoals();
+                              await loadNotes();
+                              await loadJournal();
+                              Haptics.notificationAsync('success');
+                              alert(t('app.syncFetchSuccess'));
+                            } else {
+                              Haptics.notificationAsync('error');
+                              alert(t('app.syncError'));
+                            }
+                          }
+                        }}
+                        disabled={isSyncing}
+                        className="flex items-center justify-center gap-2 !py-3"
+                      >
+                        <Download size={18} />
+                        {t('app.restoreFromCloud')}
+                      </Button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (confirm(t('app.signOut') + '?')) {
+                            Haptics.impactAsync('medium');
+                            await signOut();
+                          }
+                        }}
+                        className="w-full py-2.5 text-xs text-[#8C3123] hover:text-red-700 font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <LogOut size={16} /> {t('app.signOut')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          Haptics.impactAsync('medium');
+                          await signInWithGoogle();
+                          await loadGoals();
+                          await loadNotes();
+                          await loadJournal();
+                          Haptics.notificationAsync('success');
+                        } catch (e: any) {
+                          Haptics.notificationAsync('error');
+                          alert('Giriş başarısız: ' + (e?.message || 'Bilinmeyen hata'));
+                        }
+                      }}
+                      className="w-full bg-white hover:bg-gray-50 text-gray-800 font-bold py-3.5 px-4 rounded-xl border border-gray-300 shadow-md flex items-center justify-center gap-3 transition-all active:scale-[0.98] cursor-pointer"
+                    >
+                      <svg className="w-5 h-5" viewBox="0 0 24 24">
+                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                      </svg>
+                      <span className="text-sm font-semibold">{t('app.signInWithGoogle')}</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}

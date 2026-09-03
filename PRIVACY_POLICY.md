@@ -1,45 +1,46 @@
 # Privacy Policy for Crest: Hedef Takibi & Günlük
 
-**Last updated:** September 2, 2026
+**Last updated:** September 4, 2026
 
-Welcome to **Crest: Hedef Takibi ve Günlük** ("we", "our", or "us"). We are committed to protecting your personal information and your right to privacy.
-
----
-
-## 1. Overview & Offline-First Philosophy
-Crest is designed from the ground up as a **100% offline-first and private application**. 
-- All data created within the app—including your notes, goals, logs, photos, journal entries, and mental detox entries—is stored **locally on your device** (using secure browser/IndexedDB local storage).
-- **No data leaves your device.** We do not operate backend servers to collect, harvest, store, or sell your personal information.
+Welcome to **Crest: Hedef Takibi ve Günlük** ("we", "our", or "us"). We are committed to protecting your personal information and respecting your privacy.
 
 ---
 
-## 2. Information We Collect
-Because Crest is a local offline application:
-- **Personal Information:** We do NOT collect personally identifiable information (such as your name, email address, phone number, or location).
-- **Photos & Media:** Any photo you attach to a goal or log is saved locally within your device's private storage.
-- **Mental Detox:** Any text typed into the Mental Detox screen is intentionally transient and destroyed immediately upon tapping "Parçala / Destroy".
+## 1. Overview & Privacy Philosophy
+Crest is designed with an **Offline-First and User-Centric Privacy** philosophy:
+- **Local Storage by Default:** By default, all data created within the app—including your goals, sticky notes, journal entries, notebooks, and progress photos—is stored **strictly locally on your device** (using secure browser/IndexedDB storage).
+- **No Unsolicited Tracking:** We do not track your behavior, sell your personal data, or serve targeted advertisements.
 
 ---
 
-## 3. Data Backup and Portability
-- You have full ownership and control of your data.
-- The app provides an **Export / Import (JSON)** feature allowing you to manually back up your data or transfer it to another device.
-- You can permanently wipe your data at any time by clearing the application storage or resetting the journal.
+## 2. Optional Cloud Synchronization & Google Authentication
+Crest offers an **optional** Cloud Sync feature powered by **Firebase & Google Authentication**:
+- **Google Sign-In:** When you choose to sign in with Google, we access only your basic public profile information (such as your display name, email address, and avatar) solely to authenticate you and identify your personal cloud storage space.
+- **Encrypted Cloud Backup:** If you use Cloud Sync, your journal pages, notebooks, notes, and goals are securely uploaded to your private Firestore cloud database partition. Only your authenticated account has permission to read or write this data.
+- **Guest / Offline Mode:** You are never forced to sign in. The application operates fully and without restriction in 100% offline mode without an account.
 
 ---
 
-## 4. Third-Party Services
-Crest does not integrate with any third-party tracking, analytics, or advertising SDKs. 
+## 3. Information We Store
+- **Notes, Goals & Journal Entries:** Stored locally in IndexedDB and optionally synced to your private Firebase cloud record upon your request.
+- **Photos & Media:** Any photo you attach to a goal log or memory is stored in your private local storage / cloud backup.
+- **Mental Detox:** Text typed into the Mental Detox tool is strictly transient and permanently destroyed immediately when you tap "Parçala / Destroy". It is never saved or backed up anywhere.
+- **App Lock (PIN):** If configured, your 4-digit PIN is stored locally in your browser's local secure storage and is never transmitted over the network.
+
+---
+
+## 4. Data Control, Export & Deletion
+- **Full Data Ownership:** You can export your entire dataset at any time as a standard JSON backup file via **Ayarlar -> Veri Yedekleme**.
+- **Permanent Deletion:** You can delete individual notes, goals, pages, notebooks, or reset your local storage at any time. If you wish to delete your cloud data, signing out or replacing cloud backups gives you direct control over your records.
 
 ---
 
 ## 5. Permissions
-The app may request the following permissions on your device solely for their stated functional purposes:
-- **Notifications:** To remind you when a timed goal deadline approaches (scheduled strictly locally on your device).
-- **Storage / Media Picker:** To let you select a photo from your gallery to attach to your goal progress logs.
+- **Notifications:** To deliver local reminders for timed goals (processed entirely on your device).
+- **Photo / Media Picker:** To allow you to select photos from your device to attach to your goals.
 
 ---
 
 ## 6. Contact Us
-If you have any questions or feedback regarding this Privacy Policy or the Crest app, please feel free to reach out to us:
+If you have any questions or feedback regarding this Privacy Policy or the Crest app:
 - **Application:** Crest: Hedef Takibi & Günlük
