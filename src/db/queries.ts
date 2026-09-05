@@ -161,12 +161,80 @@ export const deleteNotebook = async (id: string): Promise<void> => {
   await tx.done;
 };
 
+// Self-healing database migration for notebooks & journal pages
+export const healAndMigrateJournalData = async (): Promise<{ notebooks: Notebook[]; defaultNotebook: Notebook }> => {
+  const db = await initDB();
+  let notebooks = await db.getAll('notebooks');
+  
+  // 1. Ensure at least one default notebook exists
+  let primaryNb: Notebook;
+  if (notebooks.length === 0) {
+    primaryNb = {
+      id: generateId(),
+      title: 'Klasik Günlük',
+      cover_color: 'espresso',
+      created_at: new Date().toISOString()
+    };
+    await db.add('notebooks', primaryNb);
+    notebooks = [primaryNb];
+  } else {
+    primaryNb = notebooks[0];
+  }
+
+  const validNotebookIds = new Set(notebooks.map(n => n.id));
+  const allPages = await db.getAll('journal_pages');
+
+  // 2. Rescue orphan pages (pages without notebook_id or pointing to an invalid/deleted notebook)
+  // Re-assign them to primaryNb and persist full object
+  const pagesTx = db.transaction('journal_pages', 'readwrite');
+  for (const p of allPages) {
+    if (!p.notebook_id || !validNotebookIds.has(p.notebook_id)) {
+      p.notebook_id = primaryNb.id;
+      await pagesTx.store.put(p);
+    }
+  }
+  await pagesTx.done;
+
+  // 3. For every notebook, ensure sequential order_index and create page 0 if empty
+  for (const nb of notebooks) {
+    const nbPages = (await db.getAll('journal_pages')).filter(p => p.notebook_id === nb.id);
+    if (nbPages.length === 0) {
+      const firstPage: JournalPage = {
+        id: generateId(),
+        notebook_id: nb.id,
+        order_index: 0,
+        content: '',
+        created_at: new Date().toISOString()
+      };
+      await db.add('journal_pages', firstPage);
+    } else {
+      nbPages.sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0) || a.created_at.localeCompare(b.created_at));
+      let needsReorder = false;
+      nbPages.forEach((p, idx) => {
+        if (p.order_index !== idx) {
+          p.order_index = idx;
+          needsReorder = true;
+        }
+      });
+      if (needsReorder) {
+        const reorderTx = db.transaction('journal_pages', 'readwrite');
+        for (const p of nbPages) {
+          await reorderTx.store.put(p);
+        }
+        await reorderTx.done;
+      }
+    }
+  }
+
+  return { notebooks, defaultNotebook: primaryNb };
+};
+
 // Journal Pages
 export const getJournalPages = async (notebookId?: string): Promise<JournalPage[]> => {
   const db = await initDB();
   const pages = await db.getAll('journal_pages');
   const filtered = notebookId ? pages.filter(p => p.notebook_id === notebookId) : pages;
-  return filtered.sort((a, b) => a.order_index - b.order_index);
+  return filtered.sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0) || a.created_at.localeCompare(b.created_at));
 };
 
 export const addJournalPage = async (content: string, orderIndex: number, notebookId?: string): Promise<JournalPage> => {
@@ -182,13 +250,25 @@ export const addJournalPage = async (content: string, orderIndex: number, notebo
   return newPage;
 };
 
-export const updateJournalPage = async (id: string, content: string): Promise<void> => {
+export const updateJournalPage = async (
+  id: string, 
+  updates: string | Partial<Omit<JournalPage, 'id'>>
+): Promise<void> => {
   const db = await initDB();
   const page = await db.get('journal_pages', id);
   if (page) {
-    page.content = content;
+    if (typeof updates === 'string') {
+      page.content = updates;
+    } else {
+      Object.assign(page, updates);
+    }
     await db.put('journal_pages', page);
   }
+};
+
+export const saveJournalPageImmediate = async (page: JournalPage): Promise<void> => {
+  const db = await initDB();
+  await db.put('journal_pages', page);
 };
 
 export const updateJournalPagesOrder = async (pages: JournalPage[]): Promise<void> => {
@@ -337,4 +417,7 @@ export const importAllData = async (data: BackupData): Promise<void> => {
   if (data.stats) {
     await db.put('stats', data.stats);
   }
+
+  // Guarantee data integrity and heal any unlinked pages from legacy backups
+  await healAndMigrateJournalData();
 };

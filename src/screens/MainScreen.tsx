@@ -128,6 +128,12 @@ export const MainScreen: React.FC = () => {
     }
   }, [bottomSheetView, goalLogActiveTab, selectedGoal]);
 
+  const handlePastePlain = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain');
+    document.execCommand('insertText', false, text);
+  };
+
   const openEditNoteSheet = (note: any) => {
     setEditingNoteId(note.id);
     setNewNoteContent(note.content);
@@ -1079,6 +1085,7 @@ export const MainScreen: React.FC = () => {
               <div
                 ref={noteEditorRef}
                 contentEditable
+                onPaste={handlePastePlain}
                 data-placeholder={t('notes.placeholder')}
                 className="w-full focus:outline-none text-[#2C1E16] leading-relaxed min-h-[120px]"
                 style={{
@@ -1248,6 +1255,7 @@ export const MainScreen: React.FC = () => {
                       <div
                         ref={logEditorRef}
                         contentEditable
+                        onPaste={handlePastePlain}
                         data-placeholder={t('goals.howIsGoing')}
                         className="w-full focus:outline-none text-[#2C1E16] leading-relaxed min-h-[100px]"
                         style={{

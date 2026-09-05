@@ -62,23 +62,56 @@ export const JournalSheet: React.FC = () => {
   const paperType = settings?.paper_type || 'ruled';
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+  const flushCurrentPage = () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    if (editorRef.current && currentPage) {
+      const currentHtml = editorRef.current.innerHTML;
+      if (currentHtml !== (currentPage.content || '')) {
+        updatePageContent(currentPage.id, currentHtml);
+      }
+    }
+  };
+
+  const handleClose = () => {
+    flushCurrentPage();
+    setIsOpen(false);
+  };
+
   // Synchronize contentEditable with currentPage content strictly when in book writing view
   useEffect(() => {
     if (!isSettingsView && viewMode === 'book' && editorRef.current && currentPage) {
-      if (editorRef.current.innerHTML !== currentPage.content) {
+      if (editorRef.current.innerHTML !== (currentPage.content || '')) {
         editorRef.current.innerHTML = currentPage.content || '';
       }
     }
-  }, [currentPageIndex, isOpen, viewMode, isSettingsView, activeNotebook?.id]);
+  }, [currentPage?.id, currentPageIndex, isOpen, viewMode, isSettingsView, activeNotebook?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const handleInput = () => {
     if (editorRef.current && currentPage) {
+      const targetPageId = currentPage.id;
       const newHtml = editorRef.current.innerHTML;
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(() => {
-        updatePageContent(currentPage.id, newHtml);
+        updatePageContent(targetPageId, newHtml);
       }, 300);
     }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain');
+    document.execCommand('insertText', false, text);
   };
 
   const coverThemes: Record<Notebook['cover_color'], { name: string; bg: string; border: string; spine: string; text: string }> = {
@@ -92,6 +125,7 @@ export const JournalSheet: React.FC = () => {
 
   const goToNextPage = async () => {
     Haptics.impactAsync('light');
+    flushCurrentPage();
     setIsSettingsView(false);
     if (currentPageIndex < pages.length - 1) {
       setCurrentPageIndex(currentPageIndex + 1);
@@ -103,6 +137,7 @@ export const JournalSheet: React.FC = () => {
 
   const goToPrevPage = () => {
     Haptics.impactAsync('light');
+    flushCurrentPage();
     setIsSettingsView(false);
     if (currentPageIndex > 0) {
       setCurrentPageIndex(currentPageIndex - 1);
@@ -111,6 +146,7 @@ export const JournalSheet: React.FC = () => {
 
   const toggleSettings = () => {
     Haptics.impactAsync('medium');
+    flushCurrentPage();
     setIsSettingsView(prev => !prev);
     setIsEditingCover(false);
     if (activeNotebook) {
@@ -123,9 +159,14 @@ export const JournalSheet: React.FC = () => {
     Haptics.impactAsync('heavy');
     if (currentPage) {
       if (confirm(t('journal.tearConfirm'))) {
-        await deletePage(currentPage.id);
-        if (currentPageIndex >= pages.length - 1) {
-          setCurrentPageIndex(Math.max(0, currentPageIndex - 1));
+        if (saveTimeoutRef.current) {
+          clearTimeout(saveTimeoutRef.current);
+          saveTimeoutRef.current = null;
+        }
+        const pageIdToDelete = currentPage.id;
+        const remainingPages = await deletePage(pageIdToDelete);
+        if (currentPageIndex >= remainingPages.length) {
+          setCurrentPageIndex(Math.max(0, remainingPages.length - 1));
         }
         setIsSettingsView(false);
       }
@@ -145,6 +186,10 @@ export const JournalSheet: React.FC = () => {
 
   const handleDeleteCurrentNotebook = async () => {
     if (activeNotebook && confirm(t('journal.deleteNotebookConfirm'))) {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
       Haptics.notificationAsync('warning');
       await deleteNotebookItem(activeNotebook.id);
       setCurrentPageIndex(0);
@@ -155,6 +200,7 @@ export const JournalSheet: React.FC = () => {
   const handleCreateNewNotebook = async () => {
     const titleToUse = newNotebookTitle.trim() || 'Yeni Defter';
     try {
+      flushCurrentPage();
       Haptics.notificationAsync('success');
       await createNotebook(titleToUse, newNotebookColor);
       setNewNotebookTitle('');
@@ -177,7 +223,7 @@ export const JournalSheet: React.FC = () => {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setIsOpen(false)}
+            onClick={handleClose}
             className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[70]"
           />
 
@@ -211,6 +257,7 @@ export const JournalSheet: React.FC = () => {
                   <button
                     onClick={() => {
                       Haptics.impactAsync('light');
+                      flushCurrentPage();
                       setIsSettingsView(false);
                       setViewMode('bookshelf');
                     }}
@@ -221,7 +268,7 @@ export const JournalSheet: React.FC = () => {
                   </button>
                 )}
                 <button 
-                  onClick={() => setIsOpen(false)} 
+                  onClick={handleClose} 
                   className="p-2 brass-btn rounded-full text-[#f4d093] hover:scale-105 active:scale-95 transition-transform"
                   title={t('app.close')}
                 >
@@ -334,9 +381,10 @@ export const JournalSheet: React.FC = () => {
                           key={nb.id}
                           whileHover={{ scale: 1.04, translateY: -4 }}
                           whileTap={{ scale: 0.98 }}
-                          onClick={() => {
+                          onClick={async () => {
                             Haptics.impactAsync('medium');
-                            selectNotebook(nb);
+                            flushCurrentPage();
+                            await selectNotebook(nb);
                             setCurrentPageIndex(0);
                             setIsSettingsView(false);
                           }}
@@ -580,9 +628,11 @@ export const JournalSheet: React.FC = () => {
                           {/* Writing Sheet Content Area */}
                           <div className={`flex-1 overflow-y-auto no-scrollbar relative ${paperType === 'ruled' ? 'paper-ruled' : paperType === 'grid' ? 'paper-grid' : ''}`}>
                             <div
+                              key={currentPage?.id || 'empty-journal-page'}
                               ref={editorRef}
                               contentEditable
                               onInput={handleInput}
+                              onPaste={handlePaste}
                               data-placeholder={t('journal.placeholder')}
                               className="journal-content-editable w-full focus:outline-none min-h-[300px]"
                               style={{
@@ -621,6 +671,7 @@ export const JournalSheet: React.FC = () => {
                     <button 
                       onClick={() => {
                         Haptics.impactAsync('light');
+                        flushCurrentPage();
                         setIsSettingsView(false);
                         setViewMode('bookshelf');
                       }}

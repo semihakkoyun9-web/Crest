@@ -23,7 +23,8 @@ interface JournalState {
   loadJournal: () => Promise<void>;
   addPage: () => Promise<void>;
   updatePageContent: (id: string, content: string) => Promise<void>;
-  deletePage: (id: string) => Promise<void>;
+  savePageImmediate: (id: string, content: string) => Promise<void>;
+  deletePage: (id: string) => Promise<JournalPage[]>;
   updateSettings: (updates: Partial<Omit<JournalSettings, 'id'>>) => Promise<void>;
   resetJournal: () => Promise<void>;
 }
@@ -43,49 +44,51 @@ export const useJournalStore = create<JournalState>((set, get) => ({
   loadNotebooks: async () => {
     set({ isLoading: true });
     try {
-      let nbs = await db.getNotebooks();
+      // Self-heal and migrate any orphan pages, normalize notebooks & pages
+      const { notebooks, defaultNotebook } = await db.healAndMigrateJournalData();
       const settings = await db.getJournalSettings();
 
-      // If no notebooks exist, create a default one
-      if (nbs.length === 0) {
-        const defaultNb = await db.addNotebook('Klasik Günlük', 'espresso');
-        nbs = [defaultNb];
-        
-        // Migrate existing orphan pages to this default notebook
-        const orphanPages = await db.getJournalPages();
-        for (const p of orphanPages) {
-          if (!p.notebook_id) {
-            p.notebook_id = defaultNb.id;
-            await db.updateJournalPage(p.id, p.content);
-          }
-        }
-      }
-
-      set({ notebooks: nbs, settings });
-      
-      // Auto-select first if none selected
       const currentActive = get().activeNotebook;
-      if (!currentActive || !nbs.some(n => n.id === currentActive.id)) {
-        set({ activeNotebook: nbs[0] });
-      }
-    } finally {
+      const targetActive = (currentActive && notebooks.some(n => n.id === currentActive.id))
+        ? notebooks.find(n => n.id === currentActive.id)!
+        : defaultNotebook;
+
+      const pages = await db.getJournalPages(targetActive.id);
+
+      set({ 
+        notebooks, 
+        activeNotebook: targetActive, 
+        pages, 
+        settings, 
+        isLoading: false 
+      });
+    } catch (error) {
+      console.error('Failed to load notebooks:', error);
       set({ isLoading: false });
     }
   },
 
   selectNotebook: async (notebook) => {
-    set({ activeNotebook: notebook, isLoading: true, viewMode: 'book' });
+    set({ isLoading: true });
     try {
-      const pages = await db.getJournalPages(notebook.id);
+      let pages = await db.getJournalPages(notebook.id);
       const settings = await db.getJournalSettings();
 
       if (pages.length === 0) {
         const firstPage = await db.addJournalPage('', 0, notebook.id);
-        set({ pages: [firstPage], settings });
-      } else {
-        set({ pages, settings });
+        pages = [firstPage];
       }
-    } finally {
+
+      // Atomically update active notebook, pages, and switch viewMode together
+      set({ 
+        activeNotebook: notebook, 
+        pages, 
+        settings, 
+        viewMode: 'book',
+        isLoading: false 
+      });
+    } catch (error) {
+      console.error('Failed to select notebook:', error);
       set({ isLoading: false });
     }
   },
@@ -95,7 +98,12 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     const firstPage = await db.addJournalPage('', 0, newNb.id);
     const { notebooks } = get();
     const updated = [...notebooks, newNb];
-    set({ notebooks: updated, activeNotebook: newNb, pages: [firstPage], viewMode: 'book' });
+    set({ 
+      notebooks: updated, 
+      activeNotebook: newNb, 
+      pages: [firstPage], 
+      viewMode: 'book' 
+    });
     return newNb;
   },
 
@@ -117,29 +125,36 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     if (remaining.length === 0) {
       const defaultNb = await db.addNotebook('Klasik Günlük', 'espresso');
       const firstPage = await db.addJournalPage('', 0, defaultNb.id);
-      set({ notebooks: [defaultNb], activeNotebook: defaultNb, pages: [firstPage], viewMode: 'bookshelf' });
+      set({ 
+        notebooks: [defaultNb], 
+        activeNotebook: defaultNb, 
+        pages: [firstPage], 
+        viewMode: 'bookshelf' 
+      });
     } else {
-      set({ notebooks: remaining, activeNotebook: remaining[0], viewMode: 'bookshelf' });
+      const nextActive = remaining[0];
+      let nextPages = await db.getJournalPages(nextActive.id);
+      if (nextPages.length === 0) {
+        const firstPage = await db.addJournalPage('', 0, nextActive.id);
+        nextPages = [firstPage];
+      }
+      set({ 
+        notebooks: remaining, 
+        activeNotebook: nextActive, 
+        pages: nextPages, 
+        viewMode: 'bookshelf' 
+      });
     }
   },
 
   loadJournal: async () => {
     await get().loadNotebooks();
-    const active = get().activeNotebook;
-    if (active) {
-      const pages = await db.getJournalPages(active.id);
-      if (pages.length === 0) {
-        const firstPage = await db.addJournalPage('', 0, active.id);
-        set({ pages: [firstPage] });
-      } else {
-        set({ pages });
-      }
-    }
   },
 
   addPage: async () => {
     const { pages, activeNotebook } = get();
-    const newPage = await db.addJournalPage('', pages.length, activeNotebook?.id);
+    if (!activeNotebook) return;
+    const newPage = await db.addJournalPage('', pages.length, activeNotebook.id);
     set({ pages: [...pages, newPage] });
   },
 
@@ -150,21 +165,37 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     await db.updateJournalPage(id, content);
   },
 
+  savePageImmediate: async (id, content) => {
+    set((state) => ({
+      pages: state.pages.map(p => p.id === id ? { ...p, content } : p)
+    }));
+    await db.updateJournalPage(id, content);
+  },
+
   deletePage: async (id) => {
     const { pages, activeNotebook } = get();
+    if (!activeNotebook) return pages;
+
     await db.deleteJournalPage(id);
     
     // reorder remaining pages
     const remaining = pages.filter(p => p.id !== id);
-    const updated = remaining.map((p, index) => ({ ...p, order_index: index }));
-    await db.updateJournalPagesOrder(updated);
-    
-    if (updated.length === 0) {
-      const firstPage = await db.addJournalPage('', 0, activeNotebook?.id);
-      set({ pages: [firstPage] });
+    let updated: JournalPage[];
+
+    if (remaining.length === 0) {
+      const firstPage = await db.addJournalPage('', 0, activeNotebook.id);
+      updated = [firstPage];
     } else {
-      set({ pages: updated });
+      updated = remaining.map((p, index) => ({ 
+        ...p, 
+        notebook_id: activeNotebook.id,
+        order_index: index 
+      }));
+      await db.updateJournalPagesOrder(updated);
     }
+
+    set({ pages: updated });
+    return updated;
   },
 
   updateSettings: async (updates) => {
