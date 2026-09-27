@@ -8,6 +8,21 @@ import { Button } from './Button';
 import { RichTextToolbar } from './RichTextToolbar';
 import { FONT_FAMILIES, getFontFamilyCSS, FONT_SIZE_CONFIG } from '../../constants/typography';
 import { t } from '../../locales';
+import { insertPlainTextAtCursor } from '../../utils/sanitizeText';
+import * as db from '../../db/queries';
+
+const getLastPageForNotebook = (notebookId: string, pageCount: number): number => {
+  try {
+    const saved = localStorage.getItem(`crest_journal_last_page_${notebookId}`);
+    if (saved !== null) {
+      const idx = parseInt(saved, 10);
+      if (!isNaN(idx) && idx >= 0 && idx < pageCount) {
+        return idx;
+      }
+    }
+  } catch (e) {}
+  return 0;
+};
 
 export const JournalSheet: React.FC = () => {
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
@@ -55,8 +70,22 @@ export const JournalSheet: React.FC = () => {
     if (activeNotebook) {
       setEditingTitle(activeNotebook.title);
       setEditingColor(activeNotebook.cover_color);
+      // Restore last visited page for this notebook
+      if (pages.length > 0) {
+        const lastPage = getLastPageForNotebook(activeNotebook.id, pages.length);
+        setCurrentPageIndex(lastPage);
+      }
     }
-  }, [activeNotebook]);
+  }, [activeNotebook?.id]);
+
+  // Persist current page whenever page changes
+  useEffect(() => {
+    if (activeNotebook && pages.length > 0 && currentPageIndex >= 0 && currentPageIndex < pages.length) {
+      try {
+        localStorage.setItem(`crest_journal_last_page_${activeNotebook.id}`, currentPageIndex.toString());
+      } catch (e) {}
+    }
+  }, [activeNotebook?.id, currentPageIndex, pages.length]);
 
   const currentPage = pages[currentPageIndex] || null;
   const paperType = settings?.paper_type || 'ruled';
@@ -111,7 +140,7 @@ export const JournalSheet: React.FC = () => {
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
-    document.execCommand('insertText', false, text);
+    insertPlainTextAtCursor(text);
   };
 
   const coverThemes: Record<Notebook['cover_color'], { name: string; bg: string; border: string; spine: string; text: string }> = {
@@ -385,7 +414,9 @@ export const JournalSheet: React.FC = () => {
                             Haptics.impactAsync('medium');
                             flushCurrentPage();
                             await selectNotebook(nb);
-                            setCurrentPageIndex(0);
+                            const targetPages = await db.getJournalPages(nb.id);
+                            const lastPage = getLastPageForNotebook(nb.id, targetPages.length);
+                            setCurrentPageIndex(lastPage);
                             setIsSettingsView(false);
                           }}
                           className="group relative cursor-pointer flex flex-col items-center"

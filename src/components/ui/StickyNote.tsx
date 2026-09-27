@@ -4,6 +4,7 @@ import { useNoteStore } from '../../store/useNoteStore';
 import { Trash2 } from 'lucide-react';
 import { Haptics } from '../../utils/haptics';
 import { getFontFamilyCSS } from '../../constants/typography';
+import { sanitizeNoteContent } from '../../utils/sanitizeText';
 
 interface StickyNoteProps {
   note: Note;
@@ -45,6 +46,8 @@ export const StickyNote: React.FC<StickyNoteProps> = React.memo(({ note, onClick
     fontStyle: note.is_italic ? 'italic' as const : 'normal' as const,
   }), [note.font_family, note.font_size, note.is_bold, note.is_italic]);
 
+  const sanitizedContent = useMemo(() => sanitizeNoteContent(note.content), [note.content]);
+
   return (
     <div
       onClick={onClick}
@@ -61,7 +64,7 @@ export const StickyNote: React.FC<StickyNoteProps> = React.memo(({ note, onClick
       <div 
         className="leading-tight text-[#222] flex-1 overflow-hidden mt-2 whitespace-pre-wrap break-words"
         style={fontStyle}
-        dangerouslySetInnerHTML={{ __html: note.content }}
+        dangerouslySetInnerHTML={{ __html: sanitizedContent }}
       />
       
       <div className="flex justify-end mt-2 shrink-0">

@@ -6,11 +6,11 @@ import { GoalCard } from '../components/timeline/GoalCard';
 import { StickyNote } from '../components/ui/StickyNote';
 import { BottomSheet } from '../components/ui/BottomSheet';
 import { Button } from '../components/ui/Button';
-import { DetoxPad } from '../components/detox/DetoxPad';
+import { DailyTasksSheet } from '../components/tasks/DailyTasksSheet';
 import { JournalSheet } from '../components/ui/JournalSheet';
 import { SuccessAlbum } from '../components/timeline/SuccessAlbum';
 import { CONSTANTS } from '../store/constants';
-import { Plus, CheckCircle, Image as ImageIcon, Flame, Shield, Book, X, Search, Database, Download, Upload, Trash2, Edit3, Settings, Lock, KeyRound, Check, FileText, Sparkles, Globe, Cloud, LogIn, LogOut, RefreshCw } from 'lucide-react';
+import { Plus, CheckCircle, Image as ImageIcon, Flame, Shield, Book, X, Search, Database, Download, Upload, Trash2, Edit3, Settings, Lock, KeyRound, Check, FileText, Sparkles, Globe, Cloud, LogIn, LogOut, RefreshCw, CheckSquare } from 'lucide-react';
 import { Haptics } from '../utils/haptics';
 import { Goal } from '../db/schema';
 import { pickImage } from '../utils/fileSystem';
@@ -22,11 +22,14 @@ import { requestNotificationPermission } from '../utils/notifications';
 import { exportAllData, importAllData } from '../db/queries';
 import { AppLockScreen } from '../components/ui/AppLockScreen';
 import { useAuthStore } from '../store/useAuthStore';
+import { insertPlainTextAtCursor, sanitizeNoteContent } from '../utils/sanitizeText';
+import { useDailyTaskStore, getTodayString } from '../store/useDailyTaskStore';
 
 export const MainScreen: React.FC = () => {
   const { goals, goalLogs, completedGoalsCount, loadGoals, createGoal, updateGoal, deleteGoal, completeGoal, loadLogsForGoal, addLogToGoal, deleteGoalLog } = useGoalStore();
   const { notes, loadNotes, createNote, updateNote } = useNoteStore();
   const { loadJournal } = useJournalStore();
+  const { tasks: dailyTasks, logs: dailyLogs, loadTasks: loadDailyTasks, isTaskScheduledForDate, isTaskCompletedOnDate } = useDailyTaskStore();
 
   const [activeTab, setActiveTab] = useState<'notes' | 'goals'>('notes');
   const [bottomSheetView, setBottomSheetView] = useState<string | null>(null);
@@ -107,8 +110,20 @@ export const MainScreen: React.FC = () => {
   useEffect(() => {
     loadGoals();
     loadNotes();
+    loadDailyTasks();
     requestNotificationPermission();
-  }, [loadGoals, loadNotes]);
+  }, [loadGoals, loadNotes, loadDailyTasks]);
+
+  useEffect(() => {
+    const handleDataSynced = () => {
+      loadGoals();
+      loadNotes();
+      loadJournal();
+      loadDailyTasks();
+    };
+    window.addEventListener('crest:data-synced', handleDataSynced);
+    return () => window.removeEventListener('crest:data-synced', handleDataSynced);
+  }, [loadGoals, loadNotes, loadJournal, loadDailyTasks]);
 
   // Sync Note contentEditable
   useEffect(() => {
@@ -131,7 +146,7 @@ export const MainScreen: React.FC = () => {
   const handlePastePlain = (e: React.ClipboardEvent<HTMLDivElement>) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
-    document.execCommand('insertText', false, text);
+    insertPlainTextAtCursor(text);
   };
 
   const openEditNoteSheet = (note: any) => {
@@ -175,7 +190,8 @@ export const MainScreen: React.FC = () => {
   };
 
   const handleSaveNote = async () => {
-    const content = noteEditorRef.current ? noteEditorRef.current.innerHTML : newNoteContent;
+    let content = noteEditorRef.current ? noteEditorRef.current.innerHTML : newNoteContent;
+    content = sanitizeNoteContent(content);
     if (content && content.trim() && content !== '<br>') {
       if (editingNoteId) {
         await updateNote(editingNoteId, {
@@ -367,6 +383,11 @@ export const MainScreen: React.FC = () => {
     return colors;
   }, [completedGoalsCount]);
 
+  const todayStr = getTodayString();
+  const todayPendingCount = dailyTasks.filter(
+    t => isTaskScheduledForDate(t, todayStr) && !isTaskCompletedOnDate(t.id, todayStr)
+  ).length;
+
   if (isLocked && appPin) {
     return <AppLockScreen onUnlock={() => setIsLocked(false)} correctPin={appPin} />;
   }
@@ -412,11 +433,16 @@ export const MainScreen: React.FC = () => {
             <Book size={20} className="text-[#f4d093]" />
           </button>
           <button 
-            onClick={() => openSheet(CONSTANTS.BOTTOM_SHEET_VIEWS.DETOX)}
-            title={t('detox.title')}
-            className="brass-btn w-10 h-10 md:w-12 md:h-12 flex items-center justify-center rounded-full active:scale-95 transition-transform shrink-0"
+            onClick={() => openSheet(CONSTANTS.BOTTOM_SHEET_VIEWS.DAILY_TASKS)}
+            title={t('tasks.title')}
+            className="brass-btn w-10 h-10 md:w-12 md:h-12 flex items-center justify-center rounded-full active:scale-95 transition-transform shrink-0 relative"
           >
-            <Flame size={20} className="text-[#f4d093]" />
+            <CheckSquare size={20} className="text-[#f4d093]" />
+            {todayPendingCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-gradient-to-br from-[#8C3123] to-[#45120a] border border-[#f4d093] text-[#f4d093] font-mono text-[10px] font-bold flex items-center justify-center shadow-md animate-pulse">
+                {todayPendingCount > 9 ? '9+' : todayPendingCount}
+              </span>
+            )}
           </button>
         </div>
       </header>
@@ -580,7 +606,7 @@ export const MainScreen: React.FC = () => {
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.NEW_NOTE ? (editingNoteId ? t('notes.edit') : t('notes.new')) :
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.NEW_GOAL ? t('goals.new') :
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.EDIT_GOAL ? t('goals.edit') :
-          bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.DETOX ? t('detox.title') :
+          bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.DAILY_TASKS ? t('tasks.title') :
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.SETTINGS ? t('app.settingsTitle') :
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.BACKUP ? t('app.backup') :
           bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.PRIVACY ? t('app.privacyTitle') :
@@ -768,6 +794,9 @@ export const MainScreen: React.FC = () => {
                           Haptics.impactAsync('medium');
                           const ok = await syncToCloud();
                           if (ok) {
+                            await loadGoals();
+                            await loadNotes();
+                            await loadJournal();
                             Haptics.notificationAsync('success');
                             alert(t('app.syncSuccess'));
                           } else {
@@ -1355,9 +1384,9 @@ export const MainScreen: React.FC = () => {
           </div>
         )}
 
-        {/* DETOX VIEW */}
-        {bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.DETOX && (
-          <DetoxPad onClose={closeSheet} />
+        {/* DAILY TASKS VIEW */}
+        {bottomSheetView === CONSTANTS.BOTTOM_SHEET_VIEWS.DAILY_TASKS && (
+          <DailyTasksSheet onClose={closeSheet} />
         )}
 
       </BottomSheet>

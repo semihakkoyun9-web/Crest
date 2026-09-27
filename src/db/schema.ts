@@ -7,6 +7,7 @@ export interface Goal {
   end_date: string | null; // ISO string
   status: 'active' | 'completed';
   created_at: string;
+  updated_at?: string;
 }
 
 export interface GoalLog {
@@ -19,6 +20,7 @@ export interface GoalLog {
   is_bold?: boolean;
   is_italic?: boolean;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface Note {
@@ -30,6 +32,7 @@ export interface Note {
   is_bold?: boolean;
   is_italic?: boolean;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface Notebook {
@@ -46,6 +49,30 @@ export interface JournalPage {
   order_index: number;
   content: string;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface DailyTask {
+  id: string;
+  title: string;
+  description?: string;
+  category: 'health' | 'habit' | 'routine' | 'work' | 'personal';
+  color?: string;
+  time?: string; // "HH:mm" e.g. "08:30"
+  reminder_enabled: boolean;
+  recurrence: 'everyday' | 'weekdays' | 'weekends' | 'custom';
+  custom_days?: number[]; // [0 = Sun, 1 = Mon, ..., 6 = Sat]
+  created_at: string;
+  updated_at?: string;
+  archived?: boolean;
+}
+
+export interface DailyTaskLog {
+  id: string;
+  task_id: string;
+  date: string; // "YYYY-MM-DD"
+  completed: boolean;
+  completed_at?: string;
 }
 
 export interface JournalSettings {
@@ -85,6 +112,15 @@ interface CrestDBSchema extends DBSchema {
     value: JournalPage;
     indexes: { 'by-notebook': string };
   };
+  daily_tasks: {
+    key: string;
+    value: DailyTask;
+  };
+  daily_task_logs: {
+    key: string;
+    value: DailyTaskLog;
+    indexes: { 'by-date': string; 'by-task': string };
+  };
   journal_settings: {
     key: string;
     value: JournalSettings;
@@ -99,7 +135,7 @@ let dbPromise: Promise<IDBPDatabase<CrestDBSchema>> | null = null;
 
 export const initDB = () => {
   if (!dbPromise) {
-    dbPromise = openDB<CrestDBSchema>('crest-db', 2, {
+    dbPromise = openDB<CrestDBSchema>('crest-db', 3, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           db.createObjectStore('goals', { keyPath: 'id' });
@@ -113,6 +149,16 @@ export const initDB = () => {
         if (oldVersion < 2) {
           if (!db.objectStoreNames.contains('notebooks')) {
             db.createObjectStore('notebooks', { keyPath: 'id' });
+          }
+        }
+        if (oldVersion < 3) {
+          if (!db.objectStoreNames.contains('daily_tasks')) {
+            db.createObjectStore('daily_tasks', { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains('daily_task_logs')) {
+            const taskLogStore = db.createObjectStore('daily_task_logs', { keyPath: 'id' });
+            taskLogStore.createIndex('by-date', 'date');
+            taskLogStore.createIndex('by-task', 'task_id');
           }
         }
       },

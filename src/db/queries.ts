@@ -1,6 +1,35 @@
-import { initDB, Goal, GoalLog, Note, Notebook, JournalPage, JournalSettings } from './schema';
+import { initDB, Goal, GoalLog, Note, Notebook, JournalPage, JournalSettings, DailyTask, DailyTaskLog } from './schema';
+import { sanitizeNoteContent } from '../utils/sanitizeText';
 
 export const generateId = () => crypto.randomUUID();
+
+// Deleted items tombstones for distributed synchronization
+export const getDeletedTombstones = (): Record<string, string> => {
+  try {
+    const raw = localStorage.getItem('crest_deleted_tombstones');
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const recordDeletedId = (id: string) => {
+  if (!id) return;
+  try {
+    const tombstones = getDeletedTombstones();
+    tombstones[id] = new Date().toISOString();
+    // Prune tombstones older than 90 days to prevent bloat
+    const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    for (const [k, v] of Object.entries(tombstones)) {
+      if (new Date(v).getTime() < cutoff) {
+        delete tombstones[k];
+      }
+    }
+    localStorage.setItem('crest_deleted_tombstones', JSON.stringify(tombstones));
+  } catch (e) {
+    console.error('Failed to record tombstone:', e);
+  }
+};
 
 // Goals
 export const getGoals = async (): Promise<Goal[]> => {
@@ -10,10 +39,12 @@ export const getGoals = async (): Promise<Goal[]> => {
 
 export const addGoal = async (goal: Omit<Goal, 'id' | 'created_at'>): Promise<Goal> => {
   const db = await initDB();
+  const now = new Date().toISOString();
   const newGoal: Goal = {
     ...goal,
     id: generateId(),
-    created_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
   };
   await db.add('goals', newGoal);
   return newGoal;
@@ -23,7 +54,7 @@ export const updateGoal = async (id: string, updates: Partial<Omit<Goal, 'id' | 
   const db = await initDB();
   const goal = await db.get('goals', id);
   if (goal) {
-    await db.put('goals', { ...goal, ...updates });
+    await db.put('goals', { ...goal, ...updates, updated_at: new Date().toISOString() });
   }
 };
 
@@ -32,16 +63,19 @@ export const updateGoalStatus = async (id: string, status: 'active' | 'completed
   const goal = await db.get('goals', id);
   if (goal) {
     goal.status = status;
+    goal.updated_at = new Date().toISOString();
     await db.put('goals', goal);
   }
 };
 
 export const deleteGoal = async (id: string): Promise<void> => {
   const db = await initDB();
+  recordDeletedId(id);
   await db.delete('goals', id);
   const logs = await db.getAllFromIndex('goal_logs', 'by-goal', id);
   const tx = db.transaction('goal_logs', 'readwrite');
   for (const log of logs) {
+    recordDeletedId(log.id);
     await tx.store.delete(log.id);
   }
   await tx.done;
@@ -55,10 +89,12 @@ export const getGoalLogs = async (goalId: string): Promise<GoalLog[]> => {
 
 export const addGoalLog = async (log: Omit<GoalLog, 'id' | 'created_at'>): Promise<GoalLog> => {
   const db = await initDB();
+  const now = new Date().toISOString();
   const newLog: GoalLog = {
     ...log,
     id: generateId(),
-    created_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
   };
   await db.add('goal_logs', newLog);
   return newLog;
@@ -66,21 +102,35 @@ export const addGoalLog = async (log: Omit<GoalLog, 'id' | 'created_at'>): Promi
 
 export const deleteGoalLog = async (id: string): Promise<void> => {
   const db = await initDB();
+  recordDeletedId(id);
   await db.delete('goal_logs', id);
 };
 
 // Notes
 export const getNotes = async (): Promise<Note[]> => {
   const db = await initDB();
-  return db.getAll('notes');
+  const notes = await db.getAll('notes');
+  // Auto-clean any pre-existing notes that have foreign styles or background boxes
+  for (const n of notes) {
+    const cleaned = sanitizeNoteContent(n.content);
+    if (cleaned !== n.content) {
+      n.content = cleaned;
+      n.updated_at = new Date().toISOString();
+      await db.put('notes', n);
+    }
+  }
+  return notes;
 };
 
 export const addNote = async (note: Omit<Note, 'id' | 'created_at'>): Promise<Note> => {
   const db = await initDB();
+  const now = new Date().toISOString();
   const newNote: Note = {
     ...note,
+    content: sanitizeNoteContent(note.content),
     id: generateId(),
-    created_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
   };
   await db.add('notes', newNote);
   return newNote;
@@ -90,12 +140,16 @@ export const updateNote = async (id: string, updates: Partial<Omit<Note, 'id' | 
   const db = await initDB();
   const note = await db.get('notes', id);
   if (note) {
-    await db.put('notes', { ...note, ...updates });
+    if (updates.content) {
+      updates.content = sanitizeNoteContent(updates.content);
+    }
+    await db.put('notes', { ...note, ...updates, updated_at: new Date().toISOString() });
   }
 };
 
 export const deleteNote = async (id: string): Promise<void> => {
   const db = await initDB();
+  recordDeletedId(id);
   await db.delete('notes', id);
 };
 
@@ -150,12 +204,14 @@ export const updateNotebook = async (id: string, updates: Partial<Omit<Notebook,
 
 export const deleteNotebook = async (id: string): Promise<void> => {
   const db = await initDB();
+  recordDeletedId(id);
   await db.delete('notebooks', id);
   // Delete all pages for this notebook
   const allPages = await db.getAll('journal_pages');
   const notebookPages = allPages.filter(p => p.notebook_id === id);
   const tx = db.transaction('journal_pages', 'readwrite');
   for (const p of notebookPages) {
+    recordDeletedId(p.id);
     await tx.store.delete(p.id);
   }
   await tx.done;
@@ -262,12 +318,14 @@ export const updateJournalPage = async (
     } else {
       Object.assign(page, updates);
     }
+    page.updated_at = new Date().toISOString();
     await db.put('journal_pages', page);
   }
 };
 
 export const saveJournalPageImmediate = async (page: JournalPage): Promise<void> => {
   const db = await initDB();
+  page.updated_at = new Date().toISOString();
   await db.put('journal_pages', page);
 };
 
@@ -282,6 +340,7 @@ export const updateJournalPagesOrder = async (pages: JournalPage[]): Promise<voi
 
 export const deleteJournalPage = async (id: string): Promise<void> => {
   const db = await initDB();
+  recordDeletedId(id);
   await db.delete('journal_pages', id);
 };
 
@@ -325,6 +384,89 @@ export const updateJournalSettings = async (updates: Partial<Omit<JournalSetting
   return settings;
 };
 
+// Daily Tasks (Rutinler & İlaç / Alışkanlık Takibi)
+export const getDailyTasks = async (): Promise<DailyTask[]> => {
+  const db = await initDB();
+  const tasks = await db.getAll('daily_tasks');
+  return tasks
+    .filter(t => !t.archived)
+    .sort((a, b) => (a.time || '').localeCompare(b.time || '') || a.created_at.localeCompare(b.created_at));
+};
+
+export const addDailyTask = async (task: Omit<DailyTask, 'id' | 'created_at'>): Promise<DailyTask> => {
+  const db = await initDB();
+  const now = new Date().toISOString();
+  const newTask: DailyTask = {
+    ...task,
+    id: generateId(),
+    created_at: now,
+    updated_at: now,
+  };
+  await db.add('daily_tasks', newTask);
+  return newTask;
+};
+
+export const updateDailyTask = async (id: string, updates: Partial<Omit<DailyTask, 'id' | 'created_at'>>): Promise<void> => {
+  const db = await initDB();
+  const task = await db.get('daily_tasks', id);
+  if (task) {
+    await db.put('daily_tasks', { ...task, ...updates, updated_at: new Date().toISOString() });
+  }
+};
+
+export const deleteDailyTask = async (id: string): Promise<void> => {
+  const db = await initDB();
+  recordDeletedId(id);
+  await db.delete('daily_tasks', id);
+  const logs = await db.getAllFromIndex('daily_task_logs', 'by-task', id);
+  const tx = db.transaction('daily_task_logs', 'readwrite');
+  for (const log of logs) {
+    recordDeletedId(log.id);
+    await tx.store.delete(log.id);
+  }
+  await tx.done;
+};
+
+// Daily Task Logs (Geçmiş ve Günlük Tikler)
+export const getDailyTaskLogs = async (): Promise<DailyTaskLog[]> => {
+  const db = await initDB();
+  return db.getAll('daily_task_logs');
+};
+
+export const getDailyTaskLogsForDate = async (date: string): Promise<DailyTaskLog[]> => {
+  const db = await initDB();
+  return db.getAllFromIndex('daily_task_logs', 'by-date', date);
+};
+
+export const toggleDailyTaskLog = async (taskId: string, date: string): Promise<DailyTaskLog | null> => {
+  const db = await initDB();
+  const logs = await db.getAllFromIndex('daily_task_logs', 'by-date', date);
+  const existing = logs.find(l => l.task_id === taskId);
+  
+  if (existing) {
+    if (existing.completed) {
+      await db.delete('daily_task_logs', existing.id);
+      recordDeletedId(existing.id);
+      return null;
+    } else {
+      existing.completed = true;
+      existing.completed_at = new Date().toISOString();
+      await db.put('daily_task_logs', existing);
+      return existing;
+    }
+  } else {
+    const newLog: DailyTaskLog = {
+      id: generateId(),
+      task_id: taskId,
+      date,
+      completed: true,
+      completed_at: new Date().toISOString(),
+    };
+    await db.add('daily_task_logs', newLog);
+    return newLog;
+  }
+};
+
 // Export & Import All Data (Backup & Restore)
 export interface BackupData {
   version: number;
@@ -334,6 +476,8 @@ export interface BackupData {
   notes: Note[];
   notebooks?: Notebook[];
   journal_pages: JournalPage[];
+  daily_tasks?: DailyTask[];
+  daily_task_logs?: DailyTaskLog[];
   journal_settings: JournalSettings | null;
   stats: { id: string; completed_goals: number } | null;
 }
@@ -345,17 +489,21 @@ export const exportAllData = async (): Promise<BackupData> => {
   const notes = await db.getAll('notes');
   const notebooks = await db.getAll('notebooks');
   const journal_pages = await db.getAll('journal_pages');
+  const daily_tasks = await db.getAll('daily_tasks');
+  const daily_task_logs = await db.getAll('daily_task_logs');
   const journal_settings = (await db.get('journal_settings', 'main')) || null;
   const stats = (await db.get('stats', 'main')) || null;
 
   return {
-    version: 2,
+    version: 3,
     exported_at: new Date().toISOString(),
     goals,
     goal_logs,
     notes,
     notebooks,
     journal_pages,
+    daily_tasks,
+    daily_task_logs,
     journal_settings,
     stats,
   };
@@ -370,6 +518,8 @@ export const importAllData = async (data: BackupData): Promise<void> => {
   await db.clear('notes');
   await db.clear('notebooks');
   await db.clear('journal_pages');
+  await db.clear('daily_tasks');
+  await db.clear('daily_task_logs');
   await db.clear('journal_settings');
   await db.clear('stats');
 
@@ -405,6 +555,20 @@ export const importAllData = async (data: BackupData): Promise<void> => {
   if (data.journal_pages?.length) {
     const tx = db.transaction('journal_pages', 'readwrite');
     for (const p of data.journal_pages) await tx.store.put(p);
+    await tx.done;
+  }
+
+  // Populate daily_tasks
+  if (data.daily_tasks?.length) {
+    const tx = db.transaction('daily_tasks', 'readwrite');
+    for (const t of data.daily_tasks) await tx.store.put(t);
+    await tx.done;
+  }
+
+  // Populate daily_task_logs
+  if (data.daily_task_logs?.length) {
+    const tx = db.transaction('daily_task_logs', 'readwrite');
+    for (const tl of data.daily_task_logs) await tx.store.put(tl);
     await tx.done;
   }
 
