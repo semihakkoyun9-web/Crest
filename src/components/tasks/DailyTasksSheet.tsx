@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   CheckSquare, 
@@ -28,25 +28,52 @@ import { useDailyTaskStore, getTodayString, parseDateString } from '../../store/
 import { DailyTask } from '../../db/schema';
 import { Haptics } from '../../utils/haptics';
 import { Button } from '../ui/Button';
-import { t } from '../../locales';
+import { BottomSheet } from '../ui/BottomSheet';
+import { t, getLocale } from '../../locales';
+import { askConfirm } from '../../store/useFeedbackStore';
 import confetti from 'canvas-confetti';
 
 interface DailyTasksSheetProps {
   onClose: () => void;
+  newTaskTrigger?: number;
 }
 
-const CATEGORY_CONFIG: Record<DailyTask['category'], { label: string; icon: any; color: string; bg: string; border: string }> = {
-  health: { label: 'İlaç & Sağlık', icon: Pill, color: '#f43f5e', bg: 'bg-rose-950/40', border: 'border-rose-700/50' },
-  habit: { label: 'Alışkanlık', icon: HeartPulse, color: '#10b981', bg: 'bg-emerald-950/40', border: 'border-emerald-700/50' },
-  routine: { label: 'Rutin', icon: Sparkles, color: '#f59e0b', bg: 'bg-amber-950/40', border: 'border-amber-700/50' },
-  work: { label: 'İş & Çalışma', icon: Briefcase, color: '#3b82f6', bg: 'bg-blue-950/40', border: 'border-blue-700/50' },
-  personal: { label: 'Kişisel', icon: User, color: '#a855f7', bg: 'bg-purple-950/40', border: 'border-purple-700/50' },
+const CATEGORY_CONFIG: Record<DailyTask['category'], { labelKey: string; icon: any; color: string; bg: string; border: string }> = {
+  health: { labelKey: 'tasks.catHealth', icon: Pill, color: '#f43f5e', bg: 'bg-rose-950/40', border: 'border-rose-700/50' },
+  habit: { labelKey: 'tasks.catHabit', icon: HeartPulse, color: '#10b981', bg: 'bg-emerald-950/40', border: 'border-emerald-700/50' },
+  routine: { labelKey: 'tasks.catRoutine', icon: Sparkles, color: '#f59e0b', bg: 'bg-amber-950/40', border: 'border-amber-700/50' },
+  work: { labelKey: 'tasks.catWork', icon: Briefcase, color: '#3b82f6', bg: 'bg-blue-950/40', border: 'border-blue-700/50' },
+  personal: { labelKey: 'tasks.catPersonal', icon: User, color: '#a855f7', bg: 'bg-purple-950/40', border: 'border-purple-700/50' },
 };
 
-const DAY_NAMES = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
-const FULL_DAY_NAMES = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+const getCleanCategoryLabel = (labelKey: string): string => {
+  return t(labelKey).replace(/^[\p{Emoji}\p{Extended_Pictographic}\uFE0F\s]+/u, '').trim();
+};
 
-export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => {
+const getDayNames = (): string[] => {
+  const days = t('tasks.dayShort') as unknown as string[];
+  return Array.isArray(days) ? days : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+};
+
+const getDateLocaleString = (): string => {
+  const loc = getLocale();
+  const map: Record<string, string> = {
+    tr: 'tr-TR',
+    en: 'en-US',
+    de: 'de-DE',
+    fr: 'fr-FR',
+    es: 'es-ES',
+    it: 'it-IT',
+    pt: 'pt-PT',
+    ru: 'ru-RU',
+    ja: 'ja-JP',
+    zh: 'zh-CN',
+    ar: 'ar-SA',
+  };
+  return map[loc] || 'en-US';
+};
+
+export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose, newTaskTrigger }) => {
   const { 
     tasks, 
     logs, 
@@ -75,10 +102,21 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
   const [formReminder, setFormReminder] = useState(true);
   const [formRecurrence, setFormRecurrence] = useState<DailyTask['recurrence']>('everyday');
   const [formCustomDays, setFormCustomDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [formPriority, setFormPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [formDuration, setFormDuration] = useState<number | undefined>(undefined);
+
+  const prevNewTaskTriggerRef = useRef(newTaskTrigger);
 
   useEffect(() => {
     loadTasks();
   }, []);
+
+  useEffect(() => {
+    if (newTaskTrigger && newTaskTrigger !== prevNewTaskTriggerRef.current) {
+      prevNewTaskTriggerRef.current = newTaskTrigger;
+      handleOpenNewTask();
+    }
+  }, [newTaskTrigger]);
 
   const todayStr = useMemo(() => getTodayString(), []);
   const isViewingToday = selectedDate === todayStr;
@@ -99,7 +137,7 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
       days.push({
         dateStr,
         dayNum: d.getDate(),
-        dayName: DAY_NAMES[d.getDay()],
+        dayName: getDayNames()[d.getDay()],
         isToday: dateStr === todayStr,
         isSelected: dateStr === selectedDate
       });
@@ -131,6 +169,8 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
     setFormReminder(true);
     setFormRecurrence('everyday');
     setFormCustomDays([1, 2, 3, 4, 5]);
+    setFormPriority('medium');
+    setFormDuration(undefined);
     setIsTaskModalOpen(true);
   };
 
@@ -145,6 +185,8 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
     setFormReminder(task.reminder_enabled);
     setFormRecurrence(task.recurrence);
     setFormCustomDays(task.custom_days || [1, 2, 3, 4, 5]);
+    setFormPriority(task.priority || 'medium');
+    setFormDuration(task.duration_minutes);
     setIsTaskModalOpen(true);
   };
 
@@ -157,6 +199,8 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
         title: formTitle.trim(),
         description: formDescription.trim(),
         category: formCategory,
+        priority: formPriority,
+        duration_minutes: formDuration,
         time: formTime,
         reminder_enabled: formReminder,
         recurrence: formRecurrence,
@@ -167,6 +211,8 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
         title: formTitle.trim(),
         description: formDescription.trim(),
         category: formCategory,
+        priority: formPriority,
+        duration_minutes: formDuration,
         time: formTime,
         reminder_enabled: formReminder,
         recurrence: formRecurrence,
@@ -178,7 +224,13 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
   };
 
   const handleDeleteTask = async (id: string) => {
-    if (confirm(t('tasks.deleteConfirm'))) {
+    const ok = await askConfirm({
+      title: t('tasks.deleteTask'),
+      message: t('tasks.deleteConfirm'),
+      confirmLabel: t('app.delete'),
+      danger: true,
+    });
+    if (ok) {
       Haptics.impactAsync('heavy');
       await deleteTask(id);
     }
@@ -234,9 +286,10 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
       const dateStr = `${year}-${month}-${dateNum}`;
       
       const dayStats = getCompletionStatsForDate(dateStr);
-      let label = `${dateNum} ${d.toLocaleDateString('tr-TR', { month: 'short' })} (${DAY_NAMES[d.getDay()]})`;
-      if (i === 0) label = 'Bugün';
-      if (i === 1) label = 'Dün';
+      const dayNames = getDayNames();
+      let label = `${dateNum} ${d.toLocaleDateString(getDateLocaleString(), { month: 'short' })} (${dayNames[d.getDay()]})`;
+      if (i === 0) label = t('tasks.today');
+      if (i === 1) label = t('tasks.yesterday');
 
       list.push({ dateStr, label, stats: dayStats });
     }
@@ -244,72 +297,62 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
   }, [logs, tasks, getCompletionStatsForDate]);
 
   return (
-    <div className="flex flex-col h-full text-[#2C1E16] max-h-[85vh] overflow-hidden">
-      {/* Header Tabs: Today vs History */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#8B5A2B]/30 gap-2 shrink-0">
-        <div className="flex bg-[#1b0d06]/60 p-1 rounded-xl border border-[#b88a44]/40 shadow-inner">
-          <button
-            type="button"
-            onClick={() => { Haptics.impactAsync('light'); setViewTab('today'); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-crest font-bold transition-all flex items-center gap-1.5 ${
-              viewTab === 'today' 
-                ? 'bg-gradient-to-r from-[#8C3123] to-[#5a1a10] text-[#f4d093] shadow-md border border-[#b88a44]/50' 
-                : 'text-[#f4d093]/70 hover:text-[#f4d093]'
-            }`}
-          >
-            <CheckSquare size={14} />
-            <span>{t('tasks.today')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => { Haptics.impactAsync('light'); setViewTab('history'); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-crest font-bold transition-all flex items-center gap-1.5 ${
-              viewTab === 'history' 
-                ? 'bg-gradient-to-r from-[#8C3123] to-[#5a1a10] text-[#f4d093] shadow-md border border-[#b88a44]/50' 
-                : 'text-[#f4d093]/70 hover:text-[#f4d093]'
-            }`}
-          >
-            <History size={14} />
-            <span>{t('tasks.history')}</span>
-          </button>
-        </div>
-
+    <div className="flex flex-col h-full text-[#2C1E16] overflow-hidden">
+      {/* Unified Pill Tabs: Today vs History (matches Goals filter pills) */}
+      <div className="flex gap-2 mb-3 shrink-0">
         <button
           type="button"
-          onClick={handleOpenNewTask}
-          className="px-3.5 py-1.5 bg-gradient-to-r from-[#8C3123] to-[#5c1c12] hover:from-[#a03829] hover:to-[#6d2216] text-[#f4d093] font-crest font-bold text-xs rounded-xl border border-[#b88a44] shadow-md flex items-center gap-1.5 active:scale-95 transition-transform"
+          onClick={() => { Haptics.impactAsync('light'); setViewTab('today'); }}
+          className={`flex-1 py-2 px-4 rounded-xl font-crest text-xs font-bold whitespace-nowrap transition-all border flex items-center justify-center gap-1.5 cursor-pointer ${
+            viewTab === 'today'
+              ? 'bg-[#3B2818] text-[#f4d093] border-[#1a0d05] shadow-md ring-1 ring-[#b88a44]/50'
+              : 'bg-[#E2CEAB] text-[#3B2818] border-[#8B5A2B]/50 hover:bg-[#FAF4E6] shadow-sm'
+          }`}
         >
-          <Plus size={16} />
-          <span className="hidden sm:inline">{t('tasks.newTask')}</span>
+          <CheckSquare size={14} />
+          <span>{t('tasks.today')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => { Haptics.impactAsync('light'); setViewTab('history'); }}
+          className={`flex-1 py-2 px-4 rounded-xl font-crest text-xs font-bold whitespace-nowrap transition-all border flex items-center justify-center gap-1.5 cursor-pointer ${
+            viewTab === 'history'
+              ? 'bg-[#3B2818] text-[#f4d093] border-[#1a0d05] shadow-md ring-1 ring-[#b88a44]/50'
+              : 'bg-[#E2CEAB] text-[#3B2818] border-[#8B5A2B]/50 hover:bg-[#FAF4E6] shadow-sm'
+          }`}
+        >
+          <History size={14} />
+          <span>{t('tasks.history')}</span>
         </button>
       </div>
 
       {/* VIEW 1: TODAY / DATE VIEW */}
       {viewTab === 'today' && (
-        <div className="flex-1 overflow-y-auto no-scrollbar py-3 space-y-4">
+        <div className="flex-1 overflow-y-auto no-scrollbar pb-24 space-y-3">
           
-          {/* Calendar Day Slider Strip */}
-          <div className="bg-gradient-to-b from-[#2b160b] to-[#1a0c05] p-2.5 rounded-2xl border border-[#b88a44]/40 shadow-lg space-y-2">
-            <div className="flex items-center justify-between px-1 text-xs">
+          {/* Unified Aged-Parchment Calendar + Progress Hero Card */}
+          <div className="bg-gradient-to-br from-[#FAF3E3] via-[#F2E5CA] to-[#E8D5B2] p-3.5 rounded-2xl border border-[#8B5A2B]/45 shadow-[0_4px_12px_rgba(44,30,22,0.12),inset_0_1px_0_rgba(255,255,255,0.5)] space-y-3">
+            {/* Month / Date Row */}
+            <div className="flex items-center justify-between px-0.5 text-xs">
               <button 
                 type="button" 
                 onClick={() => shiftDay(-1)}
-                className="p-1 rounded-lg hover:bg-white/10 text-[#f4d093] transition-colors"
+                className="w-7 h-7 rounded-lg bg-[#3B2818]/10 hover:bg-[#3B2818]/20 text-[#3B2818] flex items-center justify-center transition-colors cursor-pointer"
               >
-                <ChevronLeft size={18} />
+                <ChevronLeft size={16} />
               </button>
               
               <div className="flex items-center gap-2">
-                <span className="font-crest font-bold text-sm gold-gradient-text uppercase tracking-wider">
-                  {parseDateString(selectedDate).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' })}
+                <span className="font-crest font-bold text-xs sm:text-sm text-[#2C1E16] uppercase tracking-wider">
+                  {parseDateString(selectedDate).toLocaleDateString(getDateLocaleString(), { day: 'numeric', month: 'long', year: 'numeric' })}
                 </span>
                 {!isViewingToday && (
                   <button
                     type="button"
                     onClick={() => setSelectedDate(todayStr)}
-                    className="px-2 py-0.5 rounded-md text-[10px] bg-[#8C3123] text-[#f4d093] font-bold border border-[#b88a44]/40 active:scale-95"
+                    className="px-2 py-0.5 rounded-full text-[10px] bg-[#8C3123] text-[#f4d093] font-bold border border-[#b88a44]/40 active:scale-95 cursor-pointer"
                   >
-                    Bugüne Dön
+                    {t('tasks.backToToday')}
                   </button>
                 )}
               </div>
@@ -317,14 +360,14 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
               <button 
                 type="button" 
                 onClick={() => shiftDay(1)}
-                className="p-1 rounded-lg hover:bg-white/10 text-[#f4d093] transition-colors"
+                className="w-7 h-7 rounded-lg bg-[#3B2818]/10 hover:bg-[#3B2818]/20 text-[#3B2818] flex items-center justify-center transition-colors cursor-pointer"
               >
-                <ChevronRight size={18} />
+                <ChevronRight size={16} />
               </button>
             </div>
 
-            {/* 7-Day horizontal chips */}
-            <div className="grid grid-cols-7 gap-1">
+            {/* 7-Day Horizontal Chips */}
+            <div className="grid grid-cols-7 gap-1.5">
               {calendarDays.map((day) => {
                 const dayStats = getCompletionStatsForDate(day.dateStr);
                 const isFullyDone = dayStats.total > 0 && dayStats.completed === dayStats.total;
@@ -337,25 +380,27 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                       Haptics.impactAsync('light');
                       setSelectedDate(day.dateStr);
                     }}
-                    className={`py-2 px-1 rounded-xl flex flex-col items-center gap-0.5 transition-all text-center border relative ${
+                    className={`py-2 px-0.5 rounded-xl flex flex-col items-center gap-0.5 transition-all text-center border relative cursor-pointer ${
                       day.isSelected
-                        ? 'bg-gradient-to-b from-[#8C3123] to-[#45120a] border-[#f4d093] shadow-md scale-105 z-10'
-                        : 'bg-[#140803]/60 border-[#b88a44]/20 hover:border-[#b88a44]/50 opacity-80'
+                        ? 'bg-gradient-to-b from-[#4a2d18] to-[#281509] text-[#f4d093] border-[#b88a44]/70 shadow-md scale-[1.03]'
+                        : day.isToday
+                          ? 'bg-[#E6D4B2] text-[#2C1E16] border-[#8C3123]/45 hover:bg-[#FAF3E3]'
+                          : 'bg-[#FAF4E6]/65 text-[#3B2818] border-[#8B5A2B]/25 hover:bg-[#FAF4E6]'
                     }`}
                   >
-                    <span className="text-[10px] font-crest font-semibold text-[#f4d093]/70 uppercase">
+                    <span className={`text-[9px] font-crest font-bold uppercase ${day.isSelected ? 'text-[#f4d093]/80' : 'text-[#7A5C43]'}`}>
                       {day.dayName}
                     </span>
-                    <span className="text-sm font-bold text-[#f4d093]">
+                    <span className={`text-sm font-bold leading-tight ${day.isSelected ? 'text-[#FFF3D6]' : 'text-[#2C1E16]'}`}>
                       {day.dayNum}
                     </span>
                     
-                    {/* Completion status dot/ring */}
+                    {/* Completion status dot */}
                     <div className="h-1.5 w-1.5 rounded-full mt-0.5">
                       {isFullyDone ? (
-                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#10b981]" />
+                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_#10b981]" />
                       ) : dayStats.completed > 0 ? (
-                        <div className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_#f59e0b]" />
+                        <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shadow-[0_0_5px_#f59e0b]" />
                       ) : (
                         <div className="w-1.5 h-1.5 rounded-full bg-transparent" />
                       )}
@@ -364,94 +409,88 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                 );
               })}
             </div>
-          </div>
 
-          {/* Steampunk Daily Progress Meter */}
-          <div className="p-3.5 bg-gradient-to-br from-[#FAF4E6] to-[#E9DEC6] rounded-2xl border-2 border-[#8B5A2B]/40 shadow-inner flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-crest font-bold text-[#3B2818]">
-              <div className="flex items-center gap-2">
-                <Award size={18} className="text-[#8C3123]" />
-                <span className="uppercase tracking-wider">
-                  {stats.total > 0 
-                    ? `${stats.completed}/${stats.total} Görev Tamamlandı` 
-                    : 'Planlanmış Görev Yok'}
-                </span>
+            {/* Integrated Compact Progress Bar */}
+            <div className="pt-2.5 border-t border-[#8B5A2B]/20 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-crest font-bold text-[#3B2818]">
+                <div className="flex items-center gap-1.5">
+                  <Award size={14} className="text-[#8C3123]" />
+                  <span className="uppercase tracking-wider">
+                    {stats.total > 0 
+                      ? `${stats.completed}/${stats.total} ${t('tasks.tasksCompletedSuffix')}` 
+                      : t('tasks.noScheduledTasks')}
+                  </span>
+                </div>
+                <span className="font-mono text-xs font-bold text-[#8C3123]">{stats.percentage}%</span>
               </div>
-              <span className="font-mono text-sm text-[#8C3123]">{stats.percentage}%</span>
-            </div>
 
-            {/* Brass Meter Bar */}
-            <div className="w-full h-3 bg-[#3d2414]/30 rounded-full overflow-hidden p-0.5 border border-[#8B5A2B]/40">
-              <motion.div 
-                className="h-full bg-gradient-to-r from-[#8C3123] via-[#b88a44] to-[#10b981] rounded-full shadow-sm"
-                initial={{ width: 0 }}
-                animate={{ width: `${stats.percentage}%` }}
-                transition={{ duration: 0.5, ease: 'easeOut' }}
-              />
-            </div>
-
-            {stats.total > 0 && stats.completed === stats.total && (
-              <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold font-crest pt-0.5">
-                <Sparkles size={14} className="text-emerald-600 animate-pulse" />
-                <span>{t('tasks.allCompleted')}</span>
+              <div className="w-full h-2.5 bg-[#3B2818]/15 rounded-full overflow-hidden p-0.5 border border-[#8B5A2B]/25">
+                <motion.div 
+                  className="h-full bg-gradient-to-r from-[#8C3123] via-[#b88a44] to-[#10b981] rounded-full"
+                  initial={{ width: 0 }}
+                  animate={{ width: `${stats.percentage}%` }}
+                  transition={{ duration: 0.45, ease: 'easeOut' }}
+                />
               </div>
-            )}
+
+              {stats.total > 0 && stats.completed === stats.total && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-bold font-crest pt-0.5">
+                  <Sparkles size={13} className="text-emerald-600 animate-pulse" />
+                  <span>{t('tasks.allCompleted')}</span>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Category Filter Pills */}
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-            <button
-              type="button"
-              onClick={() => setSelectedCategory('all')}
-              className={`px-3 py-1 rounded-xl text-xs font-crest font-bold whitespace-nowrap transition-all border ${
-                selectedCategory === 'all'
-                  ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44] shadow'
-                  : 'bg-[#FAF4E6]/50 text-[#5a3518] border-[#8B5A2B]/30 hover:bg-[#FAF4E6]'
-              }`}
-            >
-              Tümü ({tasks.filter(t => isTaskScheduledForDate(t, selectedDate)).length})
-            </button>
-            {(Object.keys(CATEGORY_CONFIG) as Array<DailyTask['category']>).map((catKey) => {
-              const cat = CATEGORY_CONFIG[catKey];
-              const count = tasks.filter(t => t.category === catKey && isTaskScheduledForDate(t, selectedDate)).length;
-              if (count === 0 && selectedCategory !== catKey) return null;
-              
-              const isSelected = selectedCategory === catKey;
-              return (
-                <button
-                  key={catKey}
-                  type="button"
-                  onClick={() => setSelectedCategory(catKey)}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-crest font-bold whitespace-nowrap transition-all border flex items-center gap-1.5 ${
-                    isSelected
-                      ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44] shadow'
-                      : 'bg-[#FAF4E6]/50 text-[#5a3518] border-[#8B5A2B]/30 hover:bg-[#FAF4E6]'
-                  }`}
-                >
-                  <cat.icon size={13} style={{ color: cat.color }} />
-                  <span>{cat.label}</span>
-                  <span className="opacity-60 text-[10px]">({count})</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Category Filter Pills (Only shown when there are tasks scheduled for this day) */}
+          {stats.total > 0 && (
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedCategory('all')}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-crest font-bold whitespace-nowrap transition-all border cursor-pointer ${
+                  selectedCategory === 'all'
+                    ? 'bg-[#3B2818] text-[#f4d093] border-[#1a0d05] shadow-sm'
+                    : 'bg-[#E2CEAB]/85 text-[#3B2818] border-[#8B5A2B]/35 hover:bg-[#FAF4E6]'
+                }`}
+              >
+                {t('tasks.allFilter')} ({stats.total})
+              </button>
+              {(Object.keys(CATEGORY_CONFIG) as Array<DailyTask['category']>).map((catKey) => {
+                const cat = CATEGORY_CONFIG[catKey];
+                const count = tasks.filter(t => t.category === catKey && isTaskScheduledForDate(t, selectedDate)).length;
+                if (count === 0 && selectedCategory !== catKey) return null;
+                
+                const isSelected = selectedCategory === catKey;
+                return (
+                  <button
+                    key={catKey}
+                    type="button"
+                    onClick={() => setSelectedCategory(catKey)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-crest font-bold whitespace-nowrap transition-all border flex items-center gap-1.5 cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#3B2818] text-[#f4d093] border-[#1a0d05] shadow-sm'
+                        : 'bg-[#E2CEAB]/85 text-[#3B2818] border-[#8B5A2B]/35 hover:bg-[#FAF4E6]'
+                    }`}
+                  >
+                    <cat.icon size={12} style={{ color: cat.color }} />
+                    <span>{getCleanCategoryLabel(cat.labelKey)}</span>
+                    <span className="opacity-70 text-[10px]">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Task Items List */}
           <div className="space-y-2.5">
             {scheduledTasks.length === 0 ? (
-              <div className="text-center py-10 bg-[#FAF4E6]/40 rounded-2xl border-2 border-dashed border-[#8B5A2B]/30 p-6 space-y-2">
-                <CheckSquare size={36} className="mx-auto text-[#8B5A2B]/40" />
-                <h4 className="font-crest font-bold text-sm text-[#3B2818]">{t('tasks.noTasksToday')}</h4>
-                <p className="text-xs text-[#7A5C43] max-w-xs mx-auto">{t('tasks.noTasksSub')}</p>
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleOpenNewTask}
-                    className="px-4 py-2 bg-[#8C3123] hover:bg-[#a03829] text-[#f4d093] font-crest font-bold text-xs rounded-xl border border-[#b88a44] shadow active:scale-95 transition-all inline-flex items-center gap-1.5"
-                  >
-                    <Plus size={16} /> {t('tasks.newTask')}
-                  </button>
+              <div className="text-center py-12 px-5 bg-[#FAF4E6]/45 rounded-2xl border-2 border-dashed border-[#8B5A2B]/35 mt-1 space-y-2 flex flex-col items-center">
+                <div className="w-12 h-12 rounded-2xl bg-[#3B2818]/10 border border-[#8B5A2B]/30 flex items-center justify-center text-[#8B5A2B]">
+                  <CheckSquare size={24} />
                 </div>
+                <h4 className="font-crest font-bold text-sm sm:text-base text-[#4A2D18]">{t('tasks.noTasksToday')}</h4>
+                <p className="text-xs text-[#7A5C43] max-w-xs mx-auto">{t('tasks.noTasksSub')}</p>
               </div>
             ) : (
               scheduledTasks.map((task) => {
@@ -464,10 +503,10 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                     layout
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className={`p-3.5 rounded-2xl border-2 transition-all flex items-start gap-3 shadow-md relative overflow-hidden group ${
+                    className={`p-3.5 rounded-2xl border transition-all flex items-start gap-3 shadow-[0_4px_12px_rgba(44,30,22,0.1),inset_0_1px_0_rgba(255,255,255,0.45)] relative overflow-hidden group ${
                       isCompleted 
-                        ? 'bg-[#E7DECD]/80 border-[#b88a44]/30 opacity-75' 
-                        : 'bg-[#FAF4E6] border-[#8B5A2B]/40 hover:border-[#8C3123]'
+                        ? 'bg-gradient-to-br from-[#EFE6D4] to-[#E2D4B8] border-[#8B5A2B]/30 opacity-75' 
+                        : 'bg-gradient-to-br from-[#FAF3E3] via-[#F2E5CA] to-[#E8D5B2] border-[#8B5A2B]/45 hover:border-[#8C3123]/60'
                     }`}
                   >
                     {/* Satisfying Brass Checkbox Button */}
@@ -495,8 +534,20 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                         {/* Category Chip */}
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${cat.bg} ${cat.border} text-[#f4d093]`}>
                           <cat.icon size={11} style={{ color: cat.color }} />
-                          <span>{cat.label}</span>
+                          <span>{getCleanCategoryLabel(cat.labelKey)}</span>
                         </span>
+
+                        {task.priority === 'high' && !isCompleted && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-700/15 text-red-800 border border-red-700/30 uppercase">
+                            ! {t('tasks.priorityHigh')}
+                          </span>
+                        )}
+
+                        {task.duration_minutes && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#3B2818]/10 text-[#4A2D18] border border-[#8B5A2B]/25">
+                            {task.duration_minutes} {t('tasks.minShort')}
+                          </span>
+                        )}
                       </div>
 
                       {task.description && (
@@ -514,7 +565,7 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                             <Clock size={12} className="text-[#8C3123]" />
                             {task.time}
                             {task.reminder_enabled && (
-                              <Bell size={11} className="text-amber-600" title="Hatırlatıcı Açık" />
+                              <Bell size={11} className="text-amber-600" />
                             )}
                           </span>
                         )}
@@ -522,29 +573,29 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                         <span className="text-[#8B5A2B]/60">•</span>
 
                         <span>
-                          {task.recurrence === 'everyday' ? 'Her Gün' :
-                           task.recurrence === 'weekdays' ? 'Hafta İçi' :
-                           task.recurrence === 'weekends' ? 'Hafta Sonu' :
-                           (task.custom_days?.map(d => DAY_NAMES[d]).join(', ') || 'Özel')}
+                          {task.recurrence === 'everyday' ? t('tasks.recEveryday') :
+                           task.recurrence === 'weekdays' ? t('tasks.recWeekdays') :
+                           task.recurrence === 'weekends' ? t('tasks.recWeekends') :
+                           (task.custom_days?.map(d => getDayNames()[d]).join(', ') || t('tasks.recCustom'))}
                         </span>
                       </div>
                     </div>
 
-                    {/* Actions: Edit & Delete */}
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    {/* Actions: Edit & Delete (always visible on mobile/touch, hover-enhanced on desktop) */}
+                    <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); handleOpenEditTask(task); }}
-                        className="p-1.5 rounded-lg text-[#5A381E] hover:text-[#8C3123] hover:bg-black/5 transition-colors"
-                        title="Düzenle"
+                        className="p-1.5 rounded-lg text-[#5A381E] hover:text-[#8C3123] hover:bg-black/5 transition-colors cursor-pointer"
+                        title={t('tasks.edit')}
                       >
                         <Edit3 size={15} />
                       </button>
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                        className="p-1.5 rounded-lg text-[#5A381E] hover:text-rose-700 hover:bg-black/5 transition-colors"
-                        title="Sil"
+                        className="p-1.5 rounded-lg text-[#5A381E] hover:text-rose-700 hover:bg-black/5 transition-colors cursor-pointer"
+                        title={t('app.delete')}
                       >
                         <Trash2 size={15} />
                       </button>
@@ -559,18 +610,18 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
 
       {/* VIEW 2: HISTORY & STREAK VIEW */}
       {viewTab === 'history' && (
-        <div className="flex-1 overflow-y-auto no-scrollbar py-3 space-y-4">
-          <div className="p-4 bg-gradient-to-br from-[#FAF4E6] to-[#E9DEC6] rounded-2xl border-2 border-[#8B5A2B]/40 shadow-inner flex items-center justify-between">
+        <div className="flex-1 overflow-y-auto no-scrollbar pb-24 space-y-3">
+          <div className="p-3.5 bg-gradient-to-br from-[#FAF3E3] via-[#F2E5CA] to-[#E8D5B2] rounded-2xl border border-[#8B5A2B]/45 shadow-[0_4px_12px_rgba(44,30,22,0.12),inset_0_1px_0_rgba(255,255,255,0.5)] flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#8C3123] to-[#45120a] border border-[#b88a44] flex items-center justify-center text-[#f4d093] shadow-md">
-                <Flame size={24} className="text-amber-400" />
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#8C3123] to-[#45120a] border border-[#d4a34b]/60 flex items-center justify-center text-[#f4d093] shadow-sm shrink-0">
+                <Flame size={22} className="text-amber-400" />
               </div>
               <div>
-                <h3 className="font-crest font-bold text-sm text-[#3B2818] uppercase tracking-wider">
-                  Görev & Alışkanlık Geçmişi
+                <h3 className="font-crest font-bold text-sm text-[#2C1E16] uppercase tracking-wider">
+                  {t('tasks.historyTitle')}
                 </h3>
-                <p className="text-xs text-[#7A5C43]">
-                  Hangi gün hangi ilaçları ve görevleri yaptığınızı inceleyin
+                <p className="text-xs text-[#6B4E35]">
+                  {t('tasks.historySubtitle')}
                 </p>
               </div>
             </div>
@@ -588,10 +639,10 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                     setSelectedDate(item.dateStr);
                     setViewTab('today');
                   }}
-                  className={`p-3.5 rounded-2xl border-2 transition-all flex items-center justify-between cursor-pointer ${
+                  className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between cursor-pointer shadow-[0_2px_8px_rgba(44,30,22,0.08)] ${
                     isSelected 
-                      ? 'bg-[#E7DECD] border-[#8C3123] shadow-md' 
-                      : 'bg-[#FAF4E6] border-[#8B5A2B]/30 hover:border-[#8B5A2B]'
+                      ? 'bg-gradient-to-br from-[#EFE2C6] to-[#E2CEAB] border-[#8C3123]/60 shadow-md' 
+                      : 'bg-gradient-to-br from-[#FAF3E3] via-[#F2E5CA] to-[#E8D5B2] border-[#8B5A2B]/35 hover:border-[#8B5A2B]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
@@ -604,8 +655,8 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
                       </h4>
                       <p className="text-[11px] text-[#7A5C43]">
                         {item.stats.total > 0 
-                          ? `${item.stats.completed}/${item.stats.total} görev tamamlandı` 
-                          : 'Planlı görev yok'}
+                          ? `${item.stats.completed}/${item.stats.total} ${t('tasks.tasksDoneSmall')}` 
+                          : t('tasks.noPlannedSmall')}
                       </p>
                     </div>
                   </div>
@@ -629,208 +680,258 @@ export const DailyTasksSheet: React.FC<DailyTasksSheetProps> = ({ onClose }) => 
         </div>
       )}
 
-      {/* CREATE / EDIT TASK MODAL */}
-      <AnimatePresence>
-        {isTaskModalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[90] flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95, y: 15 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, y: 15 }}
-              className="w-full max-w-lg bg-gradient-to-b from-[#FAF4E6] to-[#E9DEC6] p-5 md:p-6 rounded-3xl border-4 border-[#8B5A2B] shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto no-scrollbar relative text-[#2C1E16]"
-            >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between border-b border-[#8B5A2B]/30 pb-2">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-[#8C3123] text-[#f4d093] flex items-center justify-center">
-                    <CheckSquare size={18} />
-                  </div>
-                  <h3 className="font-crest font-bold text-base md:text-lg text-[#3B2818] uppercase tracking-wider">
-                    {editingTaskId ? t('tasks.editTask') : t('tasks.newTask')}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsTaskModalOpen(false)}
-                  className="p-1 rounded-lg text-[#8B5A2B] hover:text-[#3B2818] transition-colors"
-                >
-                  <X size={20} />
-                </button>
+      {/* CREATE / EDIT TASK BOTTOM SHEET (Unified across all modals) */}
+      <BottomSheet
+        isOpen={isTaskModalOpen}
+        onClose={() => setIsTaskModalOpen(false)}
+        title={editingTaskId ? t('tasks.editTask') : t('tasks.newTask')}
+      >
+        <div className="space-y-4">
+          {/* Title */}
+          <div>
+            <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1">
+              {t('tasks.taskTitle')} *
+            </label>
+            <input
+              type="text"
+              value={formTitle}
+              onChange={(e) => setFormTitle(e.target.value)}
+              placeholder={t('tasks.taskTitlePlaceholder')}
+              className="w-full bg-[#EFEBE1] text-[#2C1E16] p-3.5 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-sm font-medium shadow-inner"
+            />
+          </div>
+
+          {/* Category Pills */}
+          <div>
+            <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1.5">
+              {t('tasks.category')}
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {(Object.keys(CATEGORY_CONFIG) as Array<DailyTask['category']>).map((catKey) => {
+                const cat = CATEGORY_CONFIG[catKey];
+                const isSelected = formCategory === catKey;
+                return (
+                  <button
+                    key={catKey}
+                    type="button"
+                    onClick={() => { Haptics.impactAsync('light'); setFormCategory(catKey); }}
+                    className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all text-xs font-bold text-left cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44] shadow'
+                        : 'bg-[#FAF4E6] text-[#3B2818] border-[#8B5A2B]/40 hover:bg-[#EFEBE1]'
+                    }`}
+                  >
+                    <cat.icon size={15} style={{ color: cat.color }} />
+                    <span className="truncate">{getCleanCategoryLabel(cat.labelKey)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Recurrence Selection */}
+          <div>
+            <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1.5">
+              {t('tasks.recurrence')}
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {[
+                { key: 'everyday', label: t('tasks.recEveryday') },
+                { key: 'weekdays', label: t('tasks.recWeekdays') },
+                { key: 'weekends', label: t('tasks.recWeekends') },
+                { key: 'custom', label: t('tasks.recCustom') }
+              ].map((rec) => {
+                const isSelected = formRecurrence === rec.key;
+                return (
+                  <button
+                    key={rec.key}
+                    type="button"
+                    onClick={() => { Haptics.impactAsync('light'); setFormRecurrence(rec.key as any); }}
+                    className={`py-2 px-1.5 rounded-xl text-xs font-crest font-bold text-center border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#8C3123] text-[#f4d093] border-[#b88a44] shadow'
+                        : 'bg-[#FAF4E6] text-[#3B2818] border-[#8B5A2B]/40'
+                    }`}
+                  >
+                    {rec.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Custom Days Chips */}
+            {formRecurrence === 'custom' && (
+              <div className="flex gap-1 justify-between pt-2">
+                {getDayNames().map((name, idx) => {
+                  const isSelected = formCustomDays.includes(idx);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => toggleCustomDay(idx)}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold font-crest border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44]'
+                          : 'bg-[#FAF4E6] text-[#8B5A2B]/80 border-[#8B5A2B]/30'
+                      }`}
+                    >
+                      {name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Time & Reminder + Quick Presets */}
+          <div className="bg-[#231207]/70 p-3.5 rounded-2xl border border-[#b88a44]/25 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1">
+                  {t('tasks.time')}
+                </label>
+                <input
+                  type="time"
+                  value={formTime}
+                  onChange={(e) => setFormTime(e.target.value)}
+                  className="w-full bg-[#EFEBE1] text-[#2C1E16] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-sm font-mono font-bold shadow-inner"
+                />
               </div>
 
-              {/* Form Fields */}
-              <div className="space-y-4">
-                {/* Title */}
-                <div>
-                  <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1">
-                    {t('tasks.taskTitle')} *
-                  </label>
+              <div>
+                <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1">
+                  {t('tasks.reminder')}
+                </label>
+                <label className="flex items-center gap-2.5 bg-[#EFEBE1] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 cursor-pointer shadow-inner">
                   <input
-                    type="text"
-                    value={formTitle}
-                    onChange={(e) => setFormTitle(e.target.value)}
-                    placeholder={t('tasks.taskTitlePlaceholder')}
-                    autoFocus
-                    className="w-full bg-[#FAF4E6] text-[#2C1E16] p-3 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-sm font-medium shadow-inner"
+                    type="checkbox"
+                    checked={formReminder}
+                    onChange={(e) => setFormReminder(e.target.checked)}
+                    className="w-4 h-4 accent-[#8C3123] rounded"
                   />
-                </div>
-
-                {/* Category Pills */}
-                <div>
-                  <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1.5">
-                    {t('tasks.category')}
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {(Object.keys(CATEGORY_CONFIG) as Array<DailyTask['category']>).map((catKey) => {
-                      const cat = CATEGORY_CONFIG[catKey];
-                      const isSelected = formCategory === catKey;
-                      return (
-                        <button
-                          key={catKey}
-                          type="button"
-                          onClick={() => { Haptics.impactAsync('light'); setFormCategory(catKey); }}
-                          className={`p-2 rounded-xl border flex items-center gap-2 transition-all text-xs font-bold text-left ${
-                            isSelected
-                              ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44] shadow'
-                              : 'bg-[#FAF4E6] text-[#3B2818] border-[#8B5A2B]/30 hover:border-[#8B5A2B]'
-                          }`}
-                        >
-                          <cat.icon size={15} style={{ color: cat.color }} />
-                          <span className="truncate">{cat.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Recurrence Selection */}
-                <div>
-                  <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1.5">
-                    {t('tasks.recurrence')}
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    {[
-                      { key: 'everyday', label: 'Her Gün' },
-                      { key: 'weekdays', label: 'Hafta İçi' },
-                      { key: 'weekends', label: 'Hafta Sonu' },
-                      { key: 'custom', label: 'Özel Günler' }
-                    ].map((rec) => {
-                      const isSelected = formRecurrence === rec.key;
-                      return (
-                        <button
-                          key={rec.key}
-                          type="button"
-                          onClick={() => { Haptics.impactAsync('light'); setFormRecurrence(rec.key as any); }}
-                          className={`py-2 px-1.5 rounded-xl text-xs font-crest font-bold text-center border transition-all ${
-                            isSelected
-                              ? 'bg-[#8C3123] text-[#f4d093] border-[#b88a44] shadow'
-                              : 'bg-[#FAF4E6] text-[#3B2818] border-[#8B5A2B]/30'
-                          }`}
-                        >
-                          {rec.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Custom Days Chips */}
-                  {formRecurrence === 'custom' && (
-                    <div className="flex gap-1 justify-between pt-2">
-                      {DAY_NAMES.map((name, idx) => {
-                        const isSelected = formCustomDays.includes(idx);
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => toggleCustomDay(idx)}
-                            className={`flex-1 py-1.5 rounded-lg text-xs font-bold font-crest border transition-all ${
-                              isSelected
-                                ? 'bg-[#5a3518] text-[#f4d093] border-[#b88a44]'
-                                : 'bg-[#FAF4E6] text-[#8B5A2B]/70 border-[#8B5A2B]/20'
-                            }`}
-                          >
-                            {name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Time & Reminder */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1">
-                      {t('tasks.time')}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="time"
-                        value={formTime}
-                        onChange={(e) => setFormTime(e.target.value)}
-                        className="w-full bg-[#FAF4E6] text-[#2C1E16] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-sm font-mono font-bold shadow-inner"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1">
-                      {t('tasks.reminder')}
-                    </label>
-                    <label className="flex items-center gap-2.5 bg-[#FAF4E6] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 cursor-pointer shadow-inner">
-                      <input
-                        type="checkbox"
-                        checked={formReminder}
-                        onChange={(e) => setFormReminder(e.target.checked)}
-                        className="w-4 h-4 accent-[#8C3123] rounded"
-                      />
-                      <span className="text-xs font-bold text-[#3B2818]">
-                        {formReminder ? '🔔 Bildirim Açık' : '🔕 Bildirim Kapalı'}
-                      </span>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Description / Notes */}
-                <div>
-                  <label className="text-xs font-crest font-bold text-[#7A5C43] uppercase tracking-wider block mb-1">
-                    {t('tasks.description')}
-                  </label>
-                  <textarea
-                    value={formDescription}
-                    onChange={(e) => setFormDescription(e.target.value)}
-                    placeholder={t('tasks.descriptionPlaceholder')}
-                    rows={2}
-                    className="w-full bg-[#FAF4E6] text-[#2C1E16] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-xs leading-relaxed shadow-inner"
-                  />
-                </div>
+                  <span className="text-xs font-bold text-[#3B2818]">
+                    {formReminder ? `🔔 ${t('tasks.reminderOn')}` : `🔕 ${t('tasks.reminderOff')}`}
+                  </span>
+                </label>
               </div>
+            </div>
 
-              {/* Action Buttons */}
-              <div className="pt-3 flex gap-2">
-                <Button
-                  onClick={handleSaveTaskForm}
-                  className="flex-1 !py-3 font-crest font-bold"
-                >
-                  {editingTaskId ? t('tasks.updateTask') : t('tasks.saveTask')}
-                </Button>
+            {/* Quick Time Chips */}
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: t('tasks.presetMorning'), time: '08:00' },
+                { label: t('tasks.presetNoon'), time: '13:00' },
+                { label: t('tasks.presetEvening'), time: '20:00' },
+                { label: t('tasks.presetNight'), time: '22:30' },
+              ].map((preset) => (
                 <button
+                  key={preset.time}
                   type="button"
-                  onClick={() => setIsTaskModalOpen(false)}
-                  className="px-4 py-3 bg-[#EFEBE1] text-[#3B2818] font-crest font-bold text-xs rounded-xl border border-[#8B5A2B]/40 hover:bg-[#FAF4E6]"
+                  onClick={() => {
+                    Haptics.impactAsync('light');
+                    setFormTime(preset.time);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    formTime === preset.time
+                      ? 'bg-[#5a3518] text-[#FFF3D6] border-[#d4a34b]'
+                      : 'bg-black/25 text-[#d4b58a]/85 border-[#b88a44]/20 hover:bg-[#361d0d]'
+                  }`}
                 >
-                  İptal
+                  {preset.label} · {preset.time}
                 </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Priority & Estimated Duration */}
+          <div className="bg-[#231207]/70 p-3.5 rounded-2xl border border-[#b88a44]/25 space-y-3">
+            <div>
+              <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-2">
+                {t('tasks.priority')}
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'low', label: t('tasks.priorityLow') },
+                    { id: 'medium', label: t('tasks.priorityMedium') },
+                    { id: 'high', label: t('tasks.priorityHigh') },
+                  ] as const
+                ).map((p) => {
+                  const isSelected = formPriority === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        Haptics.impactAsync('light');
+                        setFormPriority(p.id);
+                      }}
+                      className={`py-2 rounded-xl text-xs font-crest font-bold border transition-all cursor-pointer ${
+                        isSelected
+                          ? p.id === 'high'
+                            ? 'bg-[#8C3123] text-[#FFF3D6] border-[#f4d093]/70 shadow-sm'
+                            : 'bg-[#5a3518] text-[#FFF3D6] border-[#d4a34b] shadow-sm'
+                          : 'bg-black/25 text-[#d4b58a]/80 border-[#b88a44]/20 hover:bg-[#361d0d]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
               </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            </div>
+
+            <div>
+              <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-2">
+                {t('tasks.duration')}
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[5, 15, 30, 60].map((mins) => {
+                  const isSelected = formDuration === mins;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => {
+                        Haptics.impactAsync('light');
+                        setFormDuration(isSelected ? undefined : mins);
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-mono font-bold border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#5a3518] text-[#FFF3D6] border-[#d4a34b]'
+                          : 'bg-black/25 text-[#d4b58a]/85 border-[#b88a44]/20 hover:bg-[#361d0d]'
+                      }`}
+                    >
+                      {mins} {t('tasks.minShort')}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Description / Notes */}
+          <div>
+            <label className="text-xs font-crest font-bold text-[#f4d093] uppercase tracking-wider block mb-1">
+              {t('tasks.description')}
+            </label>
+            <textarea
+              value={formDescription}
+              onChange={(e) => setFormDescription(e.target.value)}
+              placeholder={t('tasks.descriptionPlaceholder')}
+              rows={2}
+              className="w-full bg-[#EFEBE1] text-[#2C1E16] p-2.5 rounded-xl border-2 border-[#8B5A2B]/40 focus:border-[#8C3123] focus:outline-none text-xs leading-relaxed shadow-inner"
+            />
+          </div>
+
+          {/* Action Buttons */}
+          <div className="pt-2 flex gap-2.5">
+            <Button onClick={handleSaveTaskForm} className="flex-1 !py-3.5">
+              {editingTaskId ? t('tasks.updateTask') : t('tasks.saveTask')}
+            </Button>
+          </div>
+        </div>
+      </BottomSheet>
     </div>
   );
 };

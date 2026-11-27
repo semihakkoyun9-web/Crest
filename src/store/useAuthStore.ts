@@ -10,7 +10,7 @@ interface AuthState {
   isSyncing: boolean;
   lastSyncedAt: string | null;
   error: string | null;
-  
+
   initAuth: () => void;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -19,26 +19,30 @@ interface AuthState {
   syncFromCloud: () => Promise<boolean>;
 }
 
+let authInitialized = false;
+let pendingFollowUpSync = false;
+
 /**
  * Merges two entity lists using timestamps and tombstones for conflict resolution.
- * If an item was deleted on either device, it stays deleted.
- * If an item was edited on both devices, the newest edit wins.
- * If an item was added on either device, it is safely preserved.
+ * Supports updated_at, created_at, and completed_at (for daily_task_logs).
  */
-const mergeEntityList = <T extends { id: string; created_at?: string; updated_at?: string }>(
+const mergeEntityList = <T extends { id: string; created_at?: string; updated_at?: string; completed_at?: string }>(
   localList: T[] = [],
   cloudList: T[] = [],
   tombstones: Record<string, string>
 ): T[] => {
   const map = new Map<string, T>();
 
+  const getTimestamp = (item: T) =>
+    new Date(item.updated_at || item.created_at || item.completed_at || '1970-01-01').getTime();
+
   // 1. Process cloud items
   for (const item of cloudList) {
     if (!item || !item.id) continue;
     const delTime = tombstones[item.id];
-    const itemTime = item.updated_at || item.created_at || '1970-01-01';
-    if (delTime && new Date(delTime).getTime() >= new Date(itemTime).getTime()) {
-      continue; // Item was deleted
+    const itemMs = getTimestamp(item);
+    if (delTime && new Date(delTime).getTime() >= itemMs) {
+      continue;
     }
     map.set(item.id, item);
   }
@@ -47,20 +51,16 @@ const mergeEntityList = <T extends { id: string; created_at?: string; updated_at
   for (const item of localList) {
     if (!item || !item.id) continue;
     const delTime = tombstones[item.id];
-    const itemTime = item.updated_at || item.created_at || '1970-01-01';
-    if (delTime && new Date(delTime).getTime() >= new Date(itemTime).getTime()) {
-      continue; // Item was deleted
+    const itemMs = getTimestamp(item);
+    if (delTime && new Date(delTime).getTime() >= itemMs) {
+      continue;
     }
 
     const existing = map.get(item.id);
     if (!existing) {
       map.set(item.id, item);
-    } else {
-      // Exists in both: compare timestamps
-      const existingTime = existing.updated_at || existing.created_at || '1970-01-01';
-      if (new Date(itemTime).getTime() >= new Date(existingTime).getTime()) {
-        map.set(item.id, item);
-      }
+    } else if (itemMs >= getTimestamp(existing)) {
+      map.set(item.id, item);
     }
   }
 
@@ -75,13 +75,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   error: null,
 
   initAuth: () => {
+    if (authInitialized) return;
+    authInitialized = true;
+
     onAuthStateChanged(auth, async (user) => {
       set({ user, loading: false });
       if (user) {
-        // Automatic cloud sync on app start
         setTimeout(() => {
-          get().smartSync();
-        }, 800);
+          get().smartSync({ force: true });
+        }, 600);
       }
     });
   },
@@ -91,8 +93,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ loading: true, error: null });
       const result = await signInWithPopup(auth, googleProvider);
       set({ user: result.user, loading: false });
-      
-      // Perform initial smart merge upon login
+
       await get().smartSync({ force: true });
     } catch (err: any) {
       console.error('Google Sign In Error:', err);
@@ -114,9 +115,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   smartSync: async (options?: { force?: boolean }) => {
     const { user, isSyncing, lastSyncedAt } = get();
     if (!user) return false;
-    if (isSyncing) return false;
+    if (isSyncing) {
+      if (options?.force) {
+        pendingFollowUpSync = true;
+      }
+      return false;
+    }
 
-    // Throttle automatic syncs (minimum 15 seconds between runs unless forced)
+    // Throttle passive syncs (minimum 15 seconds between runs unless forced)
     if (!options?.force && lastSyncedAt) {
       const elapsedMs = Date.now() - new Date(lastSyncedAt).getTime();
       if (elapsedMs < 15000) {
@@ -127,23 +133,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       set({ isSyncing: true, error: null });
 
-      const localData = await exportAllData();
-      const localTombstones = getDeletedTombstones();
-
+      // 1. Fetch cloud snapshot FIRST so network latency doesn't make localData stale
       const userDocRef = doc(db, 'users', user.uid);
       const docSnap = await getDoc(userDocRef);
 
+      // 2. Read the FRESHEST local data & tombstones AFTER network fetch completes
+      const localData = await exportAllData();
+      const localTombstones = getDeletedTombstones();
       const now = new Date().toISOString();
 
       if (!docSnap.exists()) {
-        // First cloud upload for this user
         await setDoc(userDocRef, {
           updatedAt: now,
           email: user.email,
           displayName: user.displayName,
           photoURL: user.photoURL,
           data: JSON.stringify(localData),
-          tombstones: localTombstones
+          tombstones: localTombstones,
         });
 
         localStorage.setItem('crest_last_synced_at', now);
@@ -152,18 +158,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
 
       const cloudDoc = docSnap.data();
-      const cloudData: BackupData = cloudDoc.data ? JSON.parse(cloudDoc.data) : null;
+      const cloudData: BackupData | null = cloudDoc.data ? JSON.parse(cloudDoc.data) : null;
       const cloudTombstones: Record<string, string> = cloudDoc.tombstones || {};
 
       if (!cloudData) {
-        // Cloud has empty data, upload local data
         await setDoc(userDocRef, {
           updatedAt: now,
           email: user.email,
           displayName: user.displayName,
           photoURL: user.photoURL,
           data: JSON.stringify(localData),
-          tombstones: localTombstones
+          tombstones: localTombstones,
         }, { merge: true });
 
         localStorage.setItem('crest_last_synced_at', now);
@@ -171,7 +176,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return true;
       }
 
-      // Merge tombstones (union of deleted items)
+      // 3. Merge tombstones (union of deleted items)
       const mergedTombstones: Record<string, string> = { ...localTombstones };
       for (const [id, time] of Object.entries(cloudTombstones)) {
         if (!mergedTombstones[id] || new Date(time).getTime() > new Date(mergedTombstones[id]).getTime()) {
@@ -180,7 +185,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       localStorage.setItem('crest_deleted_tombstones', JSON.stringify(mergedTombstones));
 
-      // Bi-directional merge of all entities
+      // 4. Bi-directional merge of all entities
       const mergedGoals = mergeEntityList(localData.goals, cloudData.goals, mergedTombstones);
       const mergedGoalLogs = mergeEntityList(localData.goal_logs, cloudData.goal_logs, mergedTombstones);
       const mergedNotes = mergeEntityList(localData.notes, cloudData.notes, mergedTombstones);
@@ -191,10 +196,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       const mergedStats = {
         id: 'main',
-        completed_goals: Math.max(localData.stats?.completed_goals || 0, cloudData.stats?.completed_goals || 0)
+        completed_goals: mergedGoals.filter((g) => g.status === 'completed').length,
       };
 
-      const mergedSettings = cloudData.journal_settings || localData.journal_settings;
+      const mergedSettings = localData.journal_settings || cloudData.journal_settings;
 
       const mergedBackupData: BackupData = {
         version: 3,
@@ -207,26 +212,26 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         daily_tasks: mergedDailyTasks,
         daily_task_logs: mergedDailyTaskLogs,
         journal_settings: mergedSettings,
-        stats: mergedStats
+        stats: mergedStats,
       };
 
-      // 1. Write merged data to local DB
+      // 5. Write merged data atomically to local IndexedDB
       await importAllData(mergedBackupData);
 
-      // 2. Write merged data and tombstones to cloud
+      // 6. Write merged data & tombstones to cloud
       await setDoc(userDocRef, {
         updatedAt: now,
         email: user.email,
         displayName: user.displayName,
         photoURL: user.photoURL,
         data: JSON.stringify(mergedBackupData),
-        tombstones: mergedTombstones
+        tombstones: mergedTombstones,
       }, { merge: true });
 
       localStorage.setItem('crest_last_synced_at', now);
       set({ isSyncing: false, lastSyncedAt: now });
 
-      // 3. Notify UI stores to refresh their displayed data
+      // 7. Notify UI stores to refresh their displayed data
       window.dispatchEvent(new CustomEvent('crest:data-synced'));
 
       return true;
@@ -234,27 +239,33 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       console.error('Smart Sync Error:', err);
       set({ isSyncing: false, error: err.message || 'Senkronizasyon hatası' });
       return false;
+    } finally {
+      if (pendingFollowUpSync) {
+        pendingFollowUpSync = false;
+        setTimeout(() => {
+          get().smartSync({ force: true });
+        }, 800);
+      }
     }
   },
 
   syncToCloud: async () => {
-    // Merges local and cloud seamlessly before backing up
     return await get().smartSync({ force: true });
   },
 
   syncFromCloud: async () => {
-    // Merges local and cloud seamlessly before restoring
     return await get().smartSync({ force: true });
-  }
+  },
 }));
 
-// Automatic background sync listeners for multi-device harmony
+// Automatic background sync listeners for instant & reliable multi-device harmony
 if (typeof window !== 'undefined') {
-  let syncTimer: any = null;
+  let passiveTimer: ReturnType<typeof setTimeout> | null = null;
+  let localChangeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const triggerBackgroundSync = () => {
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => {
+  const triggerPassiveSync = () => {
+    if (passiveTimer) clearTimeout(passiveTimer);
+    passiveTimer = setTimeout(() => {
       const state = useAuthStore.getState();
       if (state.user && !state.isSyncing) {
         state.smartSync();
@@ -262,15 +273,28 @@ if (typeof window !== 'undefined') {
     }, 1200);
   };
 
-  // Sync when user returns to app tab / window
+  // Debounced auto-sync whenever ANY local note, goal, task, notebook, or page changes!
+  window.addEventListener('crest:local-change', () => {
+    if (localChangeTimer) clearTimeout(localChangeTimer);
+    localChangeTimer = setTimeout(() => {
+      const state = useAuthStore.getState();
+      if (state.user) {
+        state.smartSync({ force: true });
+      }
+    }, 2500);
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      triggerBackgroundSync();
+      triggerPassiveSync();
     }
   });
 
-  window.addEventListener('focus', triggerBackgroundSync);
-  window.addEventListener('online', triggerBackgroundSync);
+  window.addEventListener('focus', triggerPassiveSync);
+  window.addEventListener('online', () => {
+    const state = useAuthStore.getState();
+    if (state.user) state.smartSync({ force: true });
+  });
 
   // Periodic background check every 60 seconds
   setInterval(() => {

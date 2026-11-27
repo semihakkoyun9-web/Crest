@@ -6,6 +6,8 @@ export interface Goal {
   is_timed: boolean;
   end_date: string | null; // ISO string
   status: 'active' | 'completed';
+  priority?: 'low' | 'medium' | 'high';
+  category?: 'personal' | 'health' | 'career' | 'finance' | 'learning';
   created_at: string;
   updated_at?: string;
 }
@@ -31,6 +33,8 @@ export interface Note {
   font_size?: number;
   is_bold?: boolean;
   is_italic?: boolean;
+  is_pinned?: boolean;
+  tag?: string;
   created_at: string;
   updated_at?: string;
 }
@@ -39,6 +43,7 @@ export interface Notebook {
   id: string;
   title: string;
   cover_color: 'espresso' | 'burgundy' | 'navy' | 'emerald' | 'gold' | 'charcoal';
+  paper_type?: 'ruled' | 'plain' | 'grid';
   created_at: string;
   updated_at?: string;
 }
@@ -57,6 +62,8 @@ export interface DailyTask {
   title: string;
   description?: string;
   category: 'health' | 'habit' | 'routine' | 'work' | 'personal';
+  priority?: 'low' | 'medium' | 'high';
+  duration_minutes?: number;
   color?: string;
   time?: string; // "HH:mm" e.g. "08:30"
   reminder_enabled: boolean;

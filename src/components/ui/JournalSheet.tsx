@@ -5,10 +5,12 @@ import { useJournalStore } from '../../store/useJournalStore';
 import { Notebook } from '../../db/schema';
 import { Haptics } from '../../utils/haptics';
 import { Button } from './Button';
+import { BottomSheet } from './BottomSheet';
 import { RichTextToolbar } from './RichTextToolbar';
 import { FONT_FAMILIES, getFontFamilyCSS, FONT_SIZE_CONFIG } from '../../constants/typography';
 import { t } from '../../locales';
 import { insertPlainTextAtCursor } from '../../utils/sanitizeText';
+import { askConfirm } from '../../store/useFeedbackStore';
 import * as db from '../../db/queries';
 
 const getLastPageForNotebook = (notebookId: string, pageCount: number): number => {
@@ -20,32 +22,38 @@ const getLastPageForNotebook = (notebookId: string, pageCount: number): number =
         return idx;
       }
     }
-  } catch (e) {}
+  } catch (e) { }
   return 0;
 };
 
-export const JournalSheet: React.FC = () => {
+interface JournalSheetProps {
+  embedded?: boolean;
+  addTrigger?: number;
+  searchQuery?: string;
+}
+
+export const JournalSheet: React.FC<JournalSheetProps> = ({ embedded = false, addTrigger, searchQuery = '' }) => {
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [isSettingsView, setIsSettingsView] = useState(false);
-  const { 
-    isOpen, 
-    setIsOpen, 
+  const {
+    isOpen,
+    setIsOpen,
     viewMode,
     setViewMode,
     notebooks,
     activeNotebook,
-    pages, 
-    settings, 
+    pages,
+    settings,
     loadNotebooks,
     selectNotebook,
     createNotebook,
     updateNotebookDetails,
     deleteNotebookItem,
-    addPage, 
-    updatePageContent, 
-    deletePage, 
-    updateSettings, 
-    resetJournal 
+    addPage,
+    updatePageContent,
+    deletePage,
+    updateSettings,
+    resetJournal
   } = useJournalStore();
 
   const editorRef = useRef<HTMLDivElement>(null);
@@ -54,17 +62,32 @@ export const JournalSheet: React.FC = () => {
   const [isCreatingNotebook, setIsCreatingNotebook] = useState(false);
   const [newNotebookTitle, setNewNotebookTitle] = useState('');
   const [newNotebookColor, setNewNotebookColor] = useState<Notebook['cover_color']>('espresso');
+  const [newNotebookPaperType, setNewNotebookPaperType] = useState<NonNullable<Notebook['paper_type']>>('ruled');
 
   // Edit Notebook in Settings State
   const [editingTitle, setEditingTitle] = useState('');
   const [editingColor, setEditingColor] = useState<Notebook['cover_color']>('espresso');
   const [isEditingCover, setIsEditingCover] = useState(false);
 
+  const prevAddTriggerRef = useRef(addTrigger);
+
   useEffect(() => {
-    if (isOpen) {
+    if (embedded || isOpen) {
       loadNotebooks();
     }
-  }, [isOpen]);
+  }, [embedded, isOpen]);
+
+  useEffect(() => {
+    if (embedded && addTrigger && addTrigger !== prevAddTriggerRef.current) {
+      prevAddTriggerRef.current = addTrigger;
+      if (viewMode === 'bookshelf') {
+        Haptics.impactAsync('medium');
+        setIsCreatingNotebook(true);
+      } else {
+        goToNextPage();
+      }
+    }
+  }, [addTrigger]);
 
   useEffect(() => {
     if (activeNotebook) {
@@ -83,13 +106,47 @@ export const JournalSheet: React.FC = () => {
     if (activeNotebook && pages.length > 0 && currentPageIndex >= 0 && currentPageIndex < pages.length) {
       try {
         localStorage.setItem(`crest_journal_last_page_${activeNotebook.id}`, currentPageIndex.toString());
-      } catch (e) {}
+      } catch (e) { }
     }
   }, [activeNotebook?.id, currentPageIndex, pages.length]);
 
   const currentPage = pages[currentPageIndex] || null;
-  const paperType = settings?.paper_type || 'ruled';
+  const paperType = activeNotebook?.paper_type || settings?.paper_type || 'ruled';
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  const getPagePreview = (html?: string): string => {
+    if (!html) return '';
+    return html
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<\/(div|p|li)>/gi, ' ')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const handleDeleteSpecificPage = async (pageId: string, pageIndex: number, preview: string) => {
+    Haptics.impactAsync('heavy');
+    const shortPreview = preview ? `"${preview.slice(0, 60)}${preview.length > 60 ? '...' : ''}"` : t('journal.emptyPage');
+    const ok = await askConfirm({
+      title: `${t('journal.page')} ${pageIndex + 1} — ${t('journal.tearPage')}`,
+      message: `${t('journal.tearSpecificConfirm')}\n\n${shortPreview}`,
+      confirmLabel: t('journal.tearPage'),
+      danger: true,
+    });
+    if (ok) {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      const remainingPages = await deletePage(pageId);
+      if (pageIndex < currentPageIndex) {
+        setCurrentPageIndex(Math.max(0, currentPageIndex - 1));
+      } else if (currentPageIndex >= remainingPages.length) {
+        setCurrentPageIndex(Math.max(0, remainingPages.length - 1));
+      }
+    }
+  };
 
   const flushCurrentPage = () => {
     if (saveTimeoutRef.current) {
@@ -116,7 +173,7 @@ export const JournalSheet: React.FC = () => {
         editorRef.current.innerHTML = currentPage.content || '';
       }
     }
-  }, [currentPage?.id, currentPageIndex, isOpen, viewMode, isSettingsView, activeNotebook?.id]);
+  }, [currentPage?.id, currentPageIndex, embedded, isOpen, viewMode, isSettingsView, activeNotebook?.id]);
 
   useEffect(() => {
     return () => {
@@ -187,7 +244,13 @@ export const JournalSheet: React.FC = () => {
   const handleDeletePage = async () => {
     Haptics.impactAsync('heavy');
     if (currentPage) {
-      if (confirm(t('journal.tearConfirm'))) {
+      const ok = await askConfirm({
+        title: t('journal.tearPage'),
+        message: t('journal.tearConfirm'),
+        confirmLabel: t('app.delete'),
+        danger: true,
+      });
+      if (ok) {
         if (saveTimeoutRef.current) {
           clearTimeout(saveTimeoutRef.current);
           saveTimeoutRef.current = null;
@@ -214,7 +277,14 @@ export const JournalSheet: React.FC = () => {
   };
 
   const handleDeleteCurrentNotebook = async () => {
-    if (activeNotebook && confirm(t('journal.deleteNotebookConfirm'))) {
+    if (!activeNotebook) return;
+    const ok = await askConfirm({
+      title: t('journal.deleteNotebook'),
+      message: t('journal.deleteNotebookConfirm'),
+      confirmLabel: t('app.delete'),
+      danger: true,
+    });
+    if (ok) {
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = null;
@@ -231,8 +301,9 @@ export const JournalSheet: React.FC = () => {
     try {
       flushCurrentPage();
       Haptics.notificationAsync('success');
-      await createNotebook(titleToUse, newNotebookColor);
+      await createNotebook(titleToUse, newNotebookColor, newNotebookPaperType);
       setNewNotebookTitle('');
+      setNewNotebookPaperType('ruled');
       setIsCreatingNotebook(false);
       setCurrentPageIndex(0);
       setIsSettingsView(false);
@@ -242,6 +313,579 @@ export const JournalSheet: React.FC = () => {
   };
 
   const activeCoverStyle = activeNotebook ? coverThemes[activeNotebook.cover_color] || coverThemes.espresso : coverThemes.espresso;
+
+  const filteredNotebooks = React.useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return notebooks;
+    return notebooks.filter((nb) => nb.title.toLowerCase().includes(q));
+  }, [notebooks, searchQuery]);
+
+  // Group notebooks into clean rows of 2 so each row shares one continuous wooden shelf
+  const shelfRows = React.useMemo(() => {
+    const rows: Notebook[][] = [];
+    for (let i = 0; i < filteredNotebooks.length; i += 2) {
+      rows.push(filteredNotebooks.slice(i, i + 2));
+    }
+    return rows;
+  }, [filteredNotebooks]);
+
+  const contentBody = (
+    <div className={`flex-1 relative flex flex-col overflow-hidden ${embedded ? 'w-full h-full' : 'p-3 md:p-6 bg-steampunk-leather items-center justify-center'}`}>
+      {/* Embedded Clean Top Bar (Left: Bookshelf, Center: Full Title, Right: Settings) */}
+      {embedded && viewMode === 'book' && (
+        <div className="flex items-center justify-between gap-2 pb-2.5 mb-2 border-b border-[#8B5A2B]/30 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              Haptics.impactAsync('light');
+              flushCurrentPage();
+              setIsSettingsView(false);
+              setViewMode('bookshelf');
+            }}
+            className="px-3 py-1.5 rounded-xl bg-[#3B2818] text-[#f4d093] text-xs font-crest font-bold flex items-center gap-1.5 border border-[#b88a44]/60 shadow-sm cursor-pointer active:scale-95 transition-transform shrink-0"
+          >
+            <Library size={14} />
+            <span>{t('journal.myBooks')}</span>
+          </button>
+
+          <span className="font-crest font-bold text-xs sm:text-sm text-[#3B2818] uppercase tracking-wider truncate px-1 text-center flex-1">
+            {activeNotebook?.title || t('journal.title')}
+          </span>
+
+          <button
+            type="button"
+            onClick={toggleSettings}
+            className="w-8 h-8 rounded-xl bg-[#3B2818] text-[#f4d093] flex items-center justify-center border border-[#b88a44]/60 shadow-sm cursor-pointer active:scale-95 transition-transform shrink-0"
+            title={t('journal.journalSettings')}
+          >
+            <Settings size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* VIEW 1: BOOKSHELF (Defter Kitaplığı & Gerçekçi Kapaklar) */}
+      {viewMode === 'bookshelf' && (
+        <div className={`w-full h-full max-w-4xl mx-auto flex flex-col overflow-y-auto no-scrollbar ${embedded ? 'pb-24 px-1 pt-1' : 'justify-between p-2'}`}>
+          <div className="mb-4 px-1 flex items-end justify-between gap-2">
+            <div>
+              <h2 className={`text-xl md:text-2xl font-crest font-bold tracking-wider ${embedded ? 'text-[#3B2818]' : 'gold-gradient-text'}`}>
+                {t('journal.myBooks')}
+              </h2>
+              <p className={`text-xs font-crest ${embedded ? 'text-[#7A5C43]' : 'text-[#f4d093]/70'}`}>
+                {t('journal.tapCoverHint')}
+              </p>
+            </div>
+            {embedded && (
+              <span className="text-xs font-mono font-bold text-[#7A5C43] bg-[#E2CEAB] px-2.5 py-1 rounded-lg border border-[#8B5A2B]/30 shrink-0">
+                {t('journal.totalBooksPrefix')} {notebooks.length} {t('journal.totalBooksSuffix')}
+              </span>
+            )}
+          </div>
+
+          {/* Bookshelf Rows: 2 Books Sitting Cleanly on One Continuous Wooden Shelf per Row */}
+          {shelfRows.length === 0 ? (
+            <div className="text-center py-14 px-4 bg-[#FAF4E6]/50 rounded-2xl border border-dashed border-[#8B5A2B]/40 mt-4">
+              <p className="text-[#8B5A2B] text-xl font-handwriting">
+                {searchQuery ? t('notes.noSearchMatch') : t('journal.tapCoverHint')}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-7 max-w-xl mx-auto w-full px-1 pt-1">
+              {shelfRows.map((row, rowIdx) => (
+                <div key={rowIdx} className="flex flex-col">
+                  {/* Row of 2 evenly aligned books */}
+                  <div className="grid grid-cols-2 gap-4 sm:gap-7 px-3 sm:px-6 items-end">
+                    {row.map((nb) => {
+                      const theme = coverThemes[nb.cover_color] || coverThemes.espresso;
+                      return (
+                        <motion.div
+                          key={nb.id}
+                          whileHover={{ scale: 1.03, y: -4 }}
+                          whileTap={{ scale: 0.98 }}
+                          onClick={async () => {
+                            Haptics.impactAsync('medium');
+                            flushCurrentPage();
+                            await selectNotebook(nb);
+                            const targetPages = await db.getJournalPages(nb.id);
+                            const lastPage = getLastPageForNotebook(nb.id, targetPages.length);
+                            setCurrentPageIndex(lastPage);
+                            setIsSettingsView(false);
+                          }}
+                          className="group relative cursor-pointer flex justify-center"
+                        >
+                          {/* 3D Realistic Book Cover */}
+                          <div
+                            className={`w-full aspect-[3/4] max-w-[168px] rounded-r-xl rounded-l-[5px] bg-gradient-to-br ${theme.bg} p-3 flex flex-col justify-between relative shadow-[0_10px_20px_rgba(0,0,0,0.45),inset_0_2px_4px_rgba(255,255,255,0.16)] border-2`}
+                            style={{ borderColor: theme.border }}
+                          >
+                            {/* Spine Shadow & Stitching */}
+                            <div className="absolute left-0 top-0 bottom-0 w-3.5 bg-gradient-to-r from-black/55 via-black/20 to-transparent rounded-l-[4px]" />
+                            <div className="absolute left-3.5 top-2 bottom-2 w-px border-r border-dashed border-[#b88a44]/45" />
+
+                            {/* Brass Corner Protectors */}
+                            <div className="absolute top-0 right-0 w-5 h-5 bg-gradient-to-bl from-[#d4a34b] to-[#6e4e1b] rounded-tr-[10px] rounded-bl-sm border-b border-l border-[#ffe09e]/50 shadow-sm" />
+                            <div className="absolute bottom-0 right-0 w-5 h-5 bg-gradient-to-tl from-[#d4a34b] to-[#6e4e1b] rounded-br-[10px] rounded-tl-sm border-t border-l border-[#ffe09e]/50 shadow-sm" />
+
+                            {/* Book Title Plate */}
+                            <div className="relative z-10 pt-3 pl-2.5 pr-1 text-center">
+                              <div className="px-2 py-2 bg-black/35 rounded-lg border border-[#b88a44]/40 shadow-inner">
+                                <h4 className="gold-gradient-text font-crest font-bold text-[11px] sm:text-xs tracking-wider line-clamp-2 uppercase drop-shadow">
+                                  {nb.title}
+                                </h4>
+                              </div>
+                            </div>
+
+                            {/* Center Emblem */}
+                            <div className="relative z-10 flex justify-center opacity-80 group-hover:opacity-100 transition-opacity">
+                              <div className="w-9 h-9 rounded-full border border-[#d4a34b]/60 flex items-center justify-center bg-black/30 shadow-inner">
+                                <BookIcon size={16} className="text-[#f4d093]" />
+                              </div>
+                            </div>
+
+                            {/* Book Footer */}
+                            <div className="relative z-10 pl-2 text-center">
+                              <span className="text-[9px] font-mono text-[#f4d093]/60 tracking-widest">
+                                CREST
+                              </span>
+                            </div>
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Single Continuous Handcrafted Wooden Shelf Plank */}
+                  <div className="w-full h-3.5 bg-gradient-to-b from-[#6e4020] via-[#482610] to-[#231106] rounded-md border-t border-[#c99e52]/50 shadow-[0_6px_12px_rgba(0,0,0,0.4)] mt-1.5 relative z-0" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Create New Notebook Unified BottomSheet (Matches Defter Ayarları) */}
+          <BottomSheet
+            isOpen={isCreatingNotebook}
+            onClose={() => setIsCreatingNotebook(false)}
+            title={t('journal.newNotebook')}
+          >
+            <div className="space-y-4 text-[#2C1E16]">
+              {/* 1. Name & Cover Color Card */}
+              <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-3.5 shadow-inner">
+                <div>
+                  <label className="text-xs font-crest font-bold text-[#4A2D18] uppercase tracking-wider block mb-1.5">
+                    {t('journal.notebookName')}
+                  </label>
+                  <input
+                    type="text"
+                    value={newNotebookTitle}
+                    onChange={(e) => setNewNotebookTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        handleCreateNewNotebook();
+                      }
+                    }}
+                    placeholder={t('journal.notebookNamePlaceholder')}
+                    className="w-full bg-[#EFEBE1] text-[#2C1E16] placeholder-[#8B5A2B]/70 p-3.5 rounded-xl border border-[#8B5A2B]/40 focus:outline-none focus:border-[#8C3123] text-sm font-medium shadow-inner"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-crest font-bold text-[#4A2D18] uppercase tracking-wider block mb-2">
+                    {t('journal.coverColor')}
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {(Object.keys(coverThemes) as Array<Notebook['cover_color']>).map((colorKey) => {
+                      const theme = coverThemes[colorKey];
+                      const isSelected = newNotebookColor === colorKey;
+                      return (
+                        <button
+                          key={colorKey}
+                          type="button"
+                          onClick={() => {
+                            Haptics.impactAsync('light');
+                            setNewNotebookColor(colorKey);
+                          }}
+                          className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all text-left bg-gradient-to-r cursor-pointer ${theme.bg} ${
+                            isSelected ? 'ring-2 ring-[#8C3123] border-white shadow-md scale-[1.02]' : 'border-[#8B5A2B]/40 opacity-85 hover:opacity-100'
+                          }`}
+                        >
+                          <div className="w-4 h-4 rounded-full border border-white/40 shadow shrink-0" style={{ backgroundColor: theme.border }} />
+                          <span className="text-xs font-bold text-white truncate flex-1">{theme.name}</span>
+                          {isSelected && <Check size={14} className="text-[#f4d093] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Per-Notebook Paper Pattern Card (identical to Defter Ayarları) */}
+              <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-3 shadow-inner">
+                <h4 className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18]">
+                  {t('journal.paperForThisBook')}
+                </h4>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(['ruled', 'plain', 'grid'] as const).map((type) => {
+                    const isSelected = newNotebookPaperType === type;
+                    return (
+                      <button
+                        key={type}
+                        type="button"
+                        onClick={() => {
+                          Haptics.impactAsync('light');
+                          setNewNotebookPaperType(type);
+                        }}
+                        className={`p-2.5 rounded-xl border-2 flex flex-col items-center gap-2 transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#3B2818] text-[#f4d093] border-[#b88a44] shadow-md'
+                            : 'bg-[#EFEBE1] text-[#3B2818] border-[#8B5A2B]/30 hover:bg-[#FAF4E6]'
+                        }`}
+                      >
+                        <div
+                          className={`w-full h-10 rounded-lg border border-[#8B5A2B]/40 bg-[#E6CE9F] ${
+                            type === 'ruled' ? 'paper-ruled' : type === 'grid' ? 'paper-grid' : ''
+                          }`}
+                        />
+                        <span className="font-crest font-bold text-[11px] uppercase tracking-wider">
+                          {type === 'ruled' ? t('journal.ruled') : type === 'plain' ? t('journal.plain') : t('journal.grid')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <Button onClick={handleCreateNewNotebook} className="flex items-center justify-center gap-2 !py-3.5">
+                <Plus size={18} />
+                {t('journal.newNotebook')}
+              </Button>
+            </div>
+          </BottomSheet>
+        </div>
+      )}
+
+      {/* VIEW 2: BOOK OPEN & PAGES */}
+      {viewMode === 'book' && (
+        <div
+          className={
+            embedded
+              ? 'w-full flex-1 flex flex-col overflow-hidden'
+              : `w-full h-full max-w-4xl bg-gradient-to-br ${activeCoverStyle.bg} rounded-3xl p-3 md:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.95)] border-4 relative flex flex-col justify-between`
+          }
+          style={embedded ? undefined : { borderColor: activeCoverStyle.border }}
+        >
+          {!embedded && (
+            <>
+              {/* Leather Cover Texture Elements */}
+              <div className="leather-texture absolute inset-0 rounded-3xl pointer-events-none opacity-40"></div>
+
+              {/* Rivets on Book Cover */}
+              <div className="rivet top-3 left-3 scale-90"></div>
+              <div className="rivet top-3 right-3 scale-90"></div>
+              <div className="rivet bottom-3 left-3 scale-90"></div>
+              <div className="rivet bottom-3 right-3 scale-90"></div>
+            </>
+          )}
+
+          {/* Parchment Page Inside */}
+          <div className={
+            embedded
+              ? 'flex-1 flex flex-col overflow-hidden relative'
+              : 'bg-parchment flex-1 rounded-2xl relative shadow-2xl p-4 md:p-8 flex flex-col overflow-hidden border-2 border-[#8B5A2B]/40'
+          }>
+
+            {!embedded && (
+              /* Spine Rings / Center Binding Illusion */
+              <div className="absolute left-2 md:left-4 top-0 bottom-0 flex flex-col justify-around py-6 pointer-events-none z-30">
+                {[...Array(6)].map((_, i) => (
+                  <div key={i} className="w-2.5 h-6 bg-gradient-to-r from-[#170a04] via-[#5c3818] to-[#170a04] rounded-full border border-[#8B5A2B] shadow-md"></div>
+                ))}
+              </div>
+            )}
+
+            {/* Page Content Container */}
+            <div className={`flex-1 flex flex-col overflow-hidden relative z-10 ${embedded ? '' : 'pl-4 md:pl-8'}`}>
+              {currentPage ? (
+                /* JOURNAL WRITING PAGE */
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  {/* Shared Rich Text Toolbar */}
+                  <div className="pb-2 border-b border-[#8B5A2B]/30 shrink-0">
+                    <RichTextToolbar
+                      fontFamily={settings?.font_family || 'handwriting'}
+                      fontSize={settings?.font_size || 22}
+                      onFontFamilyChange={(ff) => updateSettings({ font_family: ff })}
+                      onFontSizeChange={(fs) => updateSettings({ font_size: fs })}
+                      showAlignment={true}
+                      showFontSize={true}
+                    />
+                  </div>
+
+                  {/* Writing Sheet Content Area */}
+                  <div className={`flex-1 overflow-y-auto no-scrollbar relative ${paperType === 'ruled' ? 'paper-ruled' : paperType === 'grid' ? 'paper-grid' : ''}`}>
+                    <div
+                      key={currentPage?.id || 'empty-journal-page'}
+                      ref={editorRef}
+                      contentEditable
+                      onInput={handleInput}
+                      onPaste={handlePaste}
+                      data-placeholder={t('journal.placeholder')}
+                      className="journal-content-editable w-full focus:outline-none min-h-[260px] pb-6"
+                      style={{
+                        fontFamily: getFontFamilyCSS(settings?.font_family),
+                        fontSize: `${settings?.font_size || 22}px`,
+                      }}
+                    />
+                  </div>
+
+                  {/* Clean Bottom Footer Bar (utilizes bottom space cleanly next to + button) */}
+                  <div className={`pt-2.5 mt-1 border-t border-[#8B5A2B]/25 shrink-0 flex items-center justify-between gap-2 ${embedded ? 'pr-16 pb-1' : ''}`}>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={goToPrevPage}
+                        disabled={currentPageIndex <= 0}
+                        className="w-8 h-8 rounded-xl bg-[#3B2818] text-[#f4d093] flex items-center justify-center border border-[#b88a44]/60 shadow-sm disabled:opacity-30 active:scale-95 transition-transform cursor-pointer"
+                        title={t('journal.prevPage')}
+                      >
+                        <ChevronLeft size={16} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleSettings}
+                        className="px-3 py-1.5 rounded-xl bg-[#E2CEAB] hover:bg-[#FAF4E6] text-[#3B2818] border border-[#8B5A2B]/40 font-crest font-bold text-xs tracking-wider shadow-xs cursor-pointer transition-colors"
+                        title={t('journal.pageManagement')}
+                      >
+                        {t('journal.page')} {currentPageIndex + 1} / {Math.max(1, pages.length)}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={goToNextPage}
+                        className="w-8 h-8 rounded-xl bg-[#3B2818] text-[#f4d093] flex items-center justify-center border border-[#b88a44]/60 shadow-sm active:scale-95 transition-transform cursor-pointer"
+                        title={t('journal.nextPage')}
+                      >
+                        <ChevronRight size={16} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* UNIFIED NOTEBOOK SETTINGS BOTTOM SHEET */}
+          <BottomSheet
+            isOpen={isSettingsView}
+            onClose={() => setIsSettingsView(false)}
+            title={t('journal.settingsTitle')}
+          >
+            <div className="space-y-5 text-[#2C1E16]">
+              {/* 1. COVER & TITLE */}
+              <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-3 shadow-inner">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18] flex items-center gap-1.5">
+                    <Edit3 size={15} className="text-[#8C3123]" /> {t('journal.editCover')}
+                  </h4>
+                  {!isEditingCover && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeNotebook) {
+                          setEditingTitle(activeNotebook.title);
+                          setEditingColor(activeNotebook.cover_color);
+                        }
+                        setIsEditingCover(true);
+                      }}
+                      className="text-xs font-bold text-[#8C3123] hover:underline cursor-pointer"
+                    >
+                      {t('journal.editBtn')}
+                    </button>
+                  )}
+                </div>
+
+                {isEditingCover ? (
+                  <div className="space-y-3 pt-1">
+                    <div>
+                      <label className="text-xs font-bold text-[#4A2D18] block mb-1">
+                        {t('journal.notebookName')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        placeholder={t('journal.notebookNamePlaceholder')}
+                        className="w-full bg-[#EFEBE1] text-[#2C1E16] p-3 rounded-xl border border-[#8B5A2B]/40 focus:outline-none focus:border-[#8C3123] text-sm font-medium"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold text-[#4A2D18] block mb-1.5">
+                        {t('journal.coverColor')}
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {(Object.keys(coverThemes) as Array<Notebook['cover_color']>).map((colorKey) => {
+                          const theme = coverThemes[colorKey];
+                          const isSelected = editingColor === colorKey;
+                          return (
+                            <button
+                              key={colorKey}
+                              type="button"
+                              onClick={() => setEditingColor(colorKey)}
+                              className={`p-2 rounded-xl border flex items-center gap-2 text-left bg-gradient-to-r cursor-pointer ${theme.bg} ${
+                                isSelected ? 'ring-2 ring-[#8C3123] border-white shadow scale-[1.02]' : 'border-[#8B5A2B]/40 opacity-85'
+                              }`}
+                            >
+                              <div className="w-4 h-4 rounded-full border border-white/40 shrink-0" style={{ backgroundColor: theme.border }} />
+                              <span className="text-[11px] font-bold text-white truncate">{theme.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <Button onClick={handleSaveCoverEdits} className="flex-1 !py-2.5 text-xs">
+                        {t('goals.saveChanges')}
+                      </Button>
+                      <Button variant="secondary" onClick={() => setIsEditingCover(false)} className="!w-auto px-4 !py-2.5 text-xs">
+                        {t('journal.cancelBtn')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between p-3 bg-[#EFEBE1] rounded-xl border border-[#8B5A2B]/25">
+                    <div className="min-w-0">
+                      <p className="font-crest font-bold text-sm text-[#3B2818] truncate">{activeNotebook?.title}</p>
+                      <p className="text-[11px] text-[#7A5C43]">{t('journal.colorLabel')}: {activeCoverStyle.name}</p>
+                    </div>
+                    <div className="w-7 h-7 rounded-full border-2 border-white/70 shadow shrink-0" style={{ backgroundColor: activeCoverStyle.border }} />
+                  </div>
+                )}
+              </div>
+
+              {/* 2. PER-NOTEBOOK PAPER PATTERN */}
+              <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-3 shadow-inner">
+                <h4 className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18]">
+                  {t('journal.paperForThisBook')}
+                </h4>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(['ruled', 'plain', 'grid'] as const).map((type) => {
+                    const isSelected = paperType === type;
+                    return (
+                      <button
+                        key={type}
+                        type="button"
+                        onClick={() => {
+                          if (!activeNotebook) return;
+                          Haptics.impactAsync('light');
+                          updateNotebookDetails(activeNotebook.id, { paper_type: type });
+                        }}
+                        className={`p-2.5 rounded-xl border-2 flex flex-col items-center gap-2 transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#3B2818] text-[#f4d093] border-[#b88a44] shadow-md'
+                            : 'bg-[#EFEBE1] text-[#3B2818] border-[#8B5A2B]/30 hover:bg-[#FAF4E6]'
+                        }`}
+                      >
+                        <div
+                          className={`w-full h-10 rounded-lg border border-[#8B5A2B]/40 bg-[#E6CE9F] ${
+                            type === 'ruled' ? 'paper-ruled' : type === 'grid' ? 'paper-grid' : ''
+                          }`}
+                        />
+                        <span className="font-crest font-bold text-[11px] uppercase tracking-wider">
+                          {type === 'ruled' ? t('journal.ruled') : type === 'plain' ? t('journal.plain') : t('journal.grid')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. DETAILED PAGE MANAGEMENT (Preview + Jump + Tear Specific Page) */}
+              <div className="bg-[#FAF4E6] p-4 rounded-2xl border border-[#8B5A2B]/40 space-y-2.5 shadow-inner">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18]">
+                    {t('journal.pageManagement')} ({pages.length})
+                  </h4>
+                </div>
+                <p className="text-[11px] text-[#7A5C43]">{t('journal.pageManagementHint')}</p>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar pt-1">
+                  {pages.map((p, idx) => {
+                    const preview = getPagePreview(p.content);
+                    const isCurrent = idx === currentPageIndex;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`p-2.5 rounded-xl border flex items-center gap-2.5 transition-all ${
+                          isCurrent
+                            ? 'bg-[#E2CEAB] border-[#8C3123]/60 shadow-xs'
+                            : 'bg-[#EFEBE1] border-[#8B5A2B]/25 hover:bg-[#E7DAC1]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            Haptics.impactAsync('light');
+                            setCurrentPageIndex(idx);
+                            setIsSettingsView(false);
+                          }}
+                          className="flex-1 min-w-0 text-left flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-mono font-bold text-xs shrink-0 ${
+                            isCurrent ? 'bg-[#3B2818] text-[#f4d093]' : 'bg-[#FAF4E6] text-[#4A2D18] border border-[#8B5A2B]/30'
+                          }`}>
+                            #{idx + 1}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-crest font-bold text-xs text-[#2C1E16]">
+                                {t('journal.page')} {idx + 1}
+                              </span>
+                              {isCurrent && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[#1B4332] text-white font-bold uppercase">
+                                  {t('journal.currentPageBadge')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#5A381E] truncate">
+                              {preview || t('journal.emptyPage')}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSpecificPage(p.id, idx, preview)}
+                          className="p-2 rounded-lg text-[#8C3123] hover:bg-[#8C3123]/15 transition-colors shrink-0 cursor-pointer"
+                          title={`${t('journal.page')} ${idx + 1} — ${t('journal.tearPage')}`}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. DELETE NOTEBOOK */}
+              <Button
+                variant="danger"
+                onClick={handleDeleteCurrentNotebook}
+                className="flex items-center justify-center gap-2 !py-3.5"
+              >
+                <Trash2 size={17} />
+                {t('journal.deleteNotebook')}
+              </Button>
+            </div>
+          </BottomSheet>
+        </div>
+      )}
+    </div>
+  );
+
+  if (embedded) {
+    return contentBody;
+  }
 
   return (
     <AnimatePresence>
@@ -273,14 +917,14 @@ export const JournalSheet: React.FC = () => {
                   <Bookmark size={20} className="text-[#f4d093]" />
                 )}
                 <span className="gold-gradient-text text-lg md:text-xl font-bold tracking-widest uppercase drop-shadow truncate max-w-[280px] md:max-w-md">
-                  {viewMode === 'bookshelf' 
+                  {viewMode === 'bookshelf'
                     ? t('journal.bookshelfTitle')
-                    : isSettingsView 
-                      ? t('journal.settingsTitle') 
+                    : isSettingsView
+                      ? t('journal.settingsTitle')
                       : (activeNotebook?.title || t('journal.title'))}
                 </span>
               </div>
-              
+
               <div className="flex items-center gap-2">
                 {viewMode === 'book' && (
                   <button
@@ -290,15 +934,15 @@ export const JournalSheet: React.FC = () => {
                       setIsSettingsView(false);
                       setViewMode('bookshelf');
                     }}
-                    className="px-3 py-1.5 brass-btn rounded-xl text-xs font-crest font-bold text-[#f4d093] flex items-center gap-1.5"
+                    className="px-3 py-1.5 brass-btn relative rounded-xl text-xs font-crest font-bold text-[#f4d093] flex items-center gap-1.5"
                   >
                     <Library size={16} />
                     <span className="hidden sm:inline">{t('journal.myBooks')}</span>
                   </button>
                 )}
-                <button 
-                  onClick={handleClose} 
-                  className="p-2 brass-btn rounded-full text-[#f4d093] hover:scale-105 active:scale-95 transition-transform"
+                <button
+                  onClick={handleClose}
+                  className="p-2 brass-btn relative rounded-full text-[#f4d093] hover:scale-105 active:scale-95 transition-transform"
                   title={t('app.close')}
                 >
                   <X size={18} />
@@ -306,390 +950,13 @@ export const JournalSheet: React.FC = () => {
               </div>
             </div>
 
-            {/* Content Area */}
-            <div className="flex-1 p-3 md:p-6 bg-steampunk-leather relative flex items-center justify-center overflow-hidden">
-              
-              {/* VIEW 1: BOOKSHELF (Defter Kitaplığı & Gerçekçi Kapaklar) */}
-              {viewMode === 'bookshelf' && (
-                <div className="w-full h-full max-w-4xl flex flex-col justify-between overflow-y-auto no-scrollbar p-2">
-                  <div className="mb-4 px-2">
-                    <h2 className="gold-gradient-text text-xl md:text-2xl font-bold tracking-wider">{t('journal.myBooks')}</h2>
-                    <p className="text-xs text-[#f4d093]/70 font-crest">Kapağa dokunarak defterinizi açın</p>
-                  </div>
-
-                  {/* Create New Notebook Modal */}
-                  <AnimatePresence>
-                    {isCreatingNotebook && (
-                      <motion.div
-                        initial={{ opacity: 0, scale: 0.95 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.95 }}
-                        className="mb-6 p-4 md:p-5 bg-gradient-to-b from-[#3d1f0c] to-[#241308] border-2 border-[#b88a44] rounded-2xl shadow-2xl space-y-4"
-                      >
-                        <div className="flex items-center justify-between border-b border-[#b88a44]/30 pb-2">
-                          <h3 className="gold-gradient-text font-crest font-bold text-sm md:text-base uppercase tracking-wider flex items-center gap-2">
-                            <Plus size={18} /> {t('journal.newNotebook')}
-                          </h3>
-                          <button 
-                            type="button"
-                            onClick={() => setIsCreatingNotebook(false)} 
-                            className="text-[#f4d093]/70 hover:text-[#f4d093] p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
-                          >
-                            <X size={20} />
-                          </button>
-                        </div>
-
-                        <div>
-                          <label className="text-xs font-bold text-[#f4d093] uppercase tracking-wider block mb-1">
-                            {t('journal.notebookName')}
-                          </label>
-                          <input
-                            type="text"
-                            value={newNotebookTitle}
-                            onChange={(e) => setNewNotebookTitle(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                handleCreateNewNotebook();
-                              }
-                            }}
-                            placeholder={t('journal.notebookNamePlaceholder')}
-                            autoFocus
-                            className="w-full bg-[#170a04] text-[#f4d093] placeholder-[#f4d093]/40 p-3 rounded-xl border border-[#b88a44]/50 focus:outline-none focus:border-[#f4d093] text-sm font-medium"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="text-xs font-bold text-[#f4d093] uppercase tracking-wider block mb-2">
-                            {t('journal.coverColor')}
-                          </label>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {(Object.keys(coverThemes) as Array<Notebook['cover_color']>).map((colorKey) => {
-                              const theme = coverThemes[colorKey];
-                              const isSelected = newNotebookColor === colorKey;
-                              return (
-                                <button
-                                  key={colorKey}
-                                  type="button"
-                                  onClick={() => {
-                                    Haptics.impactAsync('light');
-                                    setNewNotebookColor(colorKey);
-                                  }}
-                                  className={`p-2.5 rounded-xl border flex items-center gap-2.5 transition-all text-left bg-gradient-to-r ${theme.bg} ${
-                                    isSelected ? 'ring-2 ring-[#f4d093] border-white shadow-lg scale-[1.02]' : 'border-[#8B5A2B]/40 opacity-80 hover:opacity-100'
-                                  }`}
-                                >
-                                  <div className="w-5 h-5 rounded-full border border-white/40 shadow shrink-0" style={{ backgroundColor: theme.border }} />
-                                  <span className="text-xs font-bold text-white truncate flex-1">{theme.name}</span>
-                                  {isSelected && <Check size={14} className="text-[#f4d093] shrink-0" />}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="pt-2">
-                          <button
-                            type="button"
-                            onClick={handleCreateNewNotebook}
-                            className="w-full py-3.5 bg-gradient-to-b from-[#8C3123] to-[#4A1510] hover:from-[#9c392b] hover:to-[#571913] text-[#f4d093] font-crest font-bold tracking-wider rounded-xl border-2 border-[#b88a44] shadow-lg active:scale-[0.98] transition-transform flex items-center justify-center gap-2 text-sm md:text-base cursor-pointer"
-                          >
-                            <Plus size={18} />
-                            {t('journal.newNotebook')}
-                          </button>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
-                  {/* Bookshelf Grid of 3D Real Notebook Covers */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 md:gap-6 p-2">
-                    {notebooks.map((nb) => {
-                      const theme = coverThemes[nb.cover_color] || coverThemes.espresso;
-                      return (
-                        <motion.div
-                          key={nb.id}
-                          whileHover={{ scale: 1.04, translateY: -4 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={async () => {
-                            Haptics.impactAsync('medium');
-                            flushCurrentPage();
-                            await selectNotebook(nb);
-                            const targetPages = await db.getJournalPages(nb.id);
-                            const lastPage = getLastPageForNotebook(nb.id, targetPages.length);
-                            setCurrentPageIndex(lastPage);
-                            setIsSettingsView(false);
-                          }}
-                          className="group relative cursor-pointer flex flex-col items-center"
-                        >
-                          {/* 3D Realistic Book Cover */}
-                          <div 
-                            className={`w-full aspect-[3/4] max-w-[200px] rounded-r-2xl rounded-l-md bg-gradient-to-br ${theme.bg} p-3.5 flex flex-col justify-between relative shadow-[0_15px_30px_rgba(0,0,0,0.8),inset_0_2px_4px_rgba(255,255,255,0.2)] border-2`}
-                            style={{ borderColor: theme.border }}
-                          >
-                            {/* Spine Shadow Effect & Stitching */}
-                            <div className="absolute left-0 top-0 bottom-0 w-4 bg-gradient-to-r from-black/60 via-black/20 to-transparent rounded-l-md" />
-                            <div className="absolute left-4 top-2 bottom-2 w-px border-r border-dashed border-[#b88a44]/50" />
-                            
-                            {/* Brass Corner Protectors */}
-                            <div className="absolute top-0 right-0 w-6 h-6 bg-gradient-to-bl from-[#d4a34b] to-[#6e4e1b] rounded-tr-xl rounded-bl-sm border-b border-l border-[#ffe09e]/50 shadow-sm" />
-                            <div className="absolute bottom-0 right-0 w-6 h-6 bg-gradient-to-tl from-[#d4a34b] to-[#6e4e1b] rounded-br-xl rounded-tl-sm border-t border-l border-[#ffe09e]/50 shadow-sm" />
-
-                            {/* Book Title Plate / Gold Embossed Header */}
-                            <div className="relative z-10 pt-4 pl-3 pr-2 text-center">
-                              <div className="p-2.5 bg-black/40 backdrop-blur-xs rounded-xl border border-[#b88a44]/40 shadow-inner">
-                                <h4 className="gold-gradient-text font-crest font-bold text-xs md:text-sm tracking-wider line-clamp-3 uppercase drop-shadow">
-                                  {nb.title}
-                                </h4>
-                              </div>
-                            </div>
-
-                            {/* Center Embossed Emblem */}
-                            <div className="relative z-10 flex justify-center py-2 opacity-80 group-hover:opacity-100 transition-opacity">
-                              <div className="w-10 h-10 rounded-full border border-[#d4a34b]/60 flex items-center justify-center bg-black/30 shadow-inner">
-                                <BookIcon size={18} className="text-[#f4d093]" />
-                              </div>
-                            </div>
-
-                            {/* Book Footer & Date */}
-                            <div className="relative z-10 pl-3 pr-1 text-center">
-                              <span className="text-[10px] font-mono text-[#f4d093]/60 tracking-wider">
-                                CREST
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Wooden Shelf Base underneath */}
-                          <div className="w-[110%] h-3 bg-gradient-to-b from-[#3a1d0b] to-[#1a0c04] rounded-md shadow-lg mt-2 border-t border-[#8B5A2B]/40" />
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* VIEW 2: BOOK OPEN & PAGES */}
-              {viewMode === 'book' && (
-                <div 
-                  className={`w-full h-full max-w-4xl bg-gradient-to-br ${activeCoverStyle.bg} rounded-3xl p-3 md:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.95)] border-4 relative flex flex-col justify-between`}
-                  style={{ borderColor: activeCoverStyle.border }}
-                >
-                  {/* Leather Cover Texture Elements */}
-                  <div className="leather-texture absolute inset-0 rounded-3xl pointer-events-none opacity-40"></div>
-                  
-                  {/* Rivets on Book Cover */}
-                  <div className="rivet top-3 left-3 scale-90"></div>
-                  <div className="rivet top-3 right-3 scale-90"></div>
-                  <div className="rivet bottom-3 left-3 scale-90"></div>
-                  <div className="rivet bottom-3 right-3 scale-90"></div>
-
-                  {/* Parchment Page Inside */}
-                  <div className="bg-parchment flex-1 rounded-2xl relative shadow-2xl p-4 md:p-8 flex flex-col overflow-hidden border-2 border-[#8B5A2B]/40">
-                    
-                    {/* Spine Rings / Center Binding Illusion */}
-                    <div className="absolute left-2 md:left-4 top-0 bottom-0 flex flex-col justify-around py-6 pointer-events-none z-30">
-                      {[...Array(6)].map((_, i) => (
-                        <div key={i} className="w-2.5 h-6 bg-gradient-to-r from-[#170a04] via-[#5c3818] to-[#170a04] rounded-full border border-[#8B5A2B] shadow-md"></div>
-                      ))}
-                    </div>
-
-                    {/* Page Content Container */}
-                    <div className="flex-1 pl-4 md:pl-8 flex flex-col overflow-hidden relative z-10">
-                      {isSettingsView ? (
-                        /* SETTINGS & COVER CUSTOMIZATION VIEW */
-                        <div className="flex-1 overflow-y-auto no-scrollbar space-y-4 pr-1 text-[#2C1E16]">
-                          <div className="flex items-center justify-between pb-2 border-b border-[#8B5A2B]/30">
-                            <h3 className="font-crest font-bold text-base md:text-lg uppercase text-[#4A2D18] flex items-center gap-2">
-                              <Settings size={20} className="text-[#8C3123]" />
-                              {t('journal.settingsTitle')}
-                            </h3>
-                            <button
-                              type="button"
-                              onClick={() => setIsSettingsView(false)}
-                              className="text-xs font-bold text-[#8C3123] hover:underline cursor-pointer"
-                            >
-                              {t('journal.backToJournal')}
-                            </button>
-                          </div>
-
-                          {/* SECTION: EDIT NOTEBOOK COVER & NAME */}
-                          <div className="p-4 bg-[#FAF4E6] rounded-2xl border border-[#8B5A2B]/40 space-y-3 shadow-sm">
-                            <div className="flex items-center justify-between">
-                              <h4 className="font-crest font-bold text-xs uppercase tracking-wider text-[#4A2D18] flex items-center gap-1.5">
-                                <Edit3 size={15} /> {t('journal.editCover')}
-                              </h4>
-                              {!isEditingCover && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (activeNotebook) {
-                                      setEditingTitle(activeNotebook.title);
-                                      setEditingColor(activeNotebook.cover_color);
-                                    }
-                                    setIsEditingCover(true);
-                                  }}
-                                  className="text-xs font-bold text-[#8C3123] hover:underline cursor-pointer"
-                                >
-                                  Düzenle
-                                </button>
-                              )}
-                            </div>
-
-                            {isEditingCover ? (
-                              <div className="space-y-3 pt-1">
-                                <div>
-                                  <label className="text-xs font-bold text-[#4A2D18] block mb-1">
-                                    {t('journal.notebookName')}
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={editingTitle}
-                                    onChange={(e) => setEditingTitle(e.target.value)}
-                                    placeholder="Defter İsmi..."
-                                    className="w-full bg-[#EFEBE1] text-[#2C1E16] p-2.5 rounded-xl border border-[#8B5A2B]/40 focus:outline-none focus:border-[#8C3123] text-sm font-medium"
-                                  />
-                                </div>
-
-                                <div>
-                                  <label className="text-xs font-bold text-[#4A2D18] block mb-1.5">
-                                    {t('journal.coverColor')}
-                                  </label>
-                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                    {(Object.keys(coverThemes) as Array<Notebook['cover_color']>).map((colorKey) => {
-                                      const theme = coverThemes[colorKey];
-                                      const isSelected = editingColor === colorKey;
-                                      return (
-                                        <button
-                                          key={colorKey}
-                                          type="button"
-                                          onClick={() => setEditingColor(colorKey)}
-                                          className={`p-2 rounded-xl border flex items-center gap-2 text-left bg-gradient-to-r ${theme.bg} ${
-                                            isSelected ? 'ring-2 ring-[#8C3123] border-white shadow scale-[1.02]' : 'border-[#8B5A2B]/40 opacity-80'
-                                          }`}
-                                        >
-                                          <div className="w-4 h-4 rounded-full border border-white/40" style={{ backgroundColor: theme.border }} />
-                                          <span className="text-[11px] font-bold text-white truncate">{theme.name}</span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                <div className="flex gap-2 pt-1">
-                                  <Button onClick={handleSaveCoverEdits} className="flex-1 !py-2.5 text-xs">
-                                    {t('goals.saveChanges')}
-                                  </Button>
-                                  <Button variant="secondary" onClick={() => setIsEditingCover(false)} className="!py-2.5 text-xs">
-                                    İptal
-                                  </Button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="flex items-center justify-between p-2.5 bg-[#EAE0CA] rounded-xl border border-[#8B5A2B]/20">
-                                <div>
-                                  <p className="font-bold text-xs text-[#3B2818]">{activeNotebook?.title}</p>
-                                  <p className="text-[11px] text-[#7A5C43]">Renk: {activeCoverStyle.name}</p>
-                                </div>
-                                <div className="w-6 h-6 rounded-full border border-black/20" style={{ backgroundColor: activeCoverStyle.border }} />
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Paper Pattern Selector */}
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-[#4A2D18] uppercase tracking-wider block">
-                              {t('journal.pattern')}
-                            </label>
-                            <div className="grid grid-cols-3 gap-2">
-                              {(['ruled', 'plain', 'grid'] as const).map((type) => (
-                                <button
-                                  key={type}
-                                  type="button"
-                                  onClick={() => {
-                                    Haptics.impactAsync('light');
-                                    updateSettings({ paper_type: type });
-                                  }}
-                                  className={`p-2.5 rounded-xl border text-xs font-crest font-bold transition-all ${
-                                    paperType === type
-                                      ? 'bg-[#3B2818] text-[#f4d093] border-[#8C3123] shadow-md'
-                                      : 'bg-[#FAF4E6] text-[#2C1E16] border-[#8B5A2B]/40 hover:bg-[#F4ECD8]'
-                                  }`}
-                                >
-                                  {type === 'ruled' ? t('journal.ruled') : type === 'plain' ? t('journal.plain') : t('journal.grid')}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* Actions: Tear Current Page & Delete Notebook */}
-                          <div className="pt-2 space-y-2 border-t border-[#8B5A2B]/20">
-                            <Button 
-                              variant="secondary" 
-                              onClick={handleDeletePage}
-                              className="w-full flex items-center justify-center gap-2 !py-2.5 text-xs text-[#8C3123] hover:text-red-700"
-                            >
-                              <Trash2 size={16} />
-                              {t('journal.tearPage')}
-                            </Button>
-
-                            <Button 
-                              variant="secondary" 
-                              onClick={handleDeleteCurrentNotebook}
-                              className="w-full flex items-center justify-center gap-2 !py-2.5 text-xs text-red-700 hover:bg-red-50 border-red-300"
-                            >
-                              <Trash2 size={16} />
-                              {t('journal.deleteNotebook')}
-                            </Button>
-                          </div>
-                        </div>
-                      ) : currentPage ? (
-                        /* JOURNAL WRITING PAGE */
-                        <div className="flex-1 flex flex-col overflow-hidden">
-                          {/* Shared Rich Text Toolbar */}
-                          <div className="pb-2 border-b border-[#8B5A2B]/30 shrink-0">
-                            <RichTextToolbar 
-                              fontFamily={settings?.font_family || 'handwriting'}
-                              fontSize={settings?.font_size || 22}
-                              onFontFamilyChange={(ff) => updateSettings({ font_family: ff })}
-                              onFontSizeChange={(fs) => updateSettings({ font_size: fs })}
-                              showAlignment={true}
-                              showFontSize={true}
-                            />
-                          </div>
-                          
-                          {/* Writing Sheet Content Area */}
-                          <div className={`flex-1 overflow-y-auto no-scrollbar relative ${paperType === 'ruled' ? 'paper-ruled' : paperType === 'grid' ? 'paper-grid' : ''}`}>
-                            <div
-                              key={currentPage?.id || 'empty-journal-page'}
-                              ref={editorRef}
-                              contentEditable
-                              onInput={handleInput}
-                              onPaste={handlePaste}
-                              data-placeholder={t('journal.placeholder')}
-                              className="journal-content-editable w-full focus:outline-none min-h-[300px]"
-                              style={{
-                                fontFamily: getFontFamilyCSS(settings?.font_family),
-                                fontSize: `${settings?.font_size || 22}px`,
-                              }}
-                            />
-                          </div>
-                          
-                          <div className="text-right pt-1 text-[#7A5C43] font-serif font-bold text-xs opacity-60 shrink-0 border-t border-[#8B5A2B]/20 mt-1 flex justify-between items-center">
-                            <span className="font-crest text-[10px] text-[#4A2D18] uppercase tracking-wider">{activeNotebook?.title}</span>
-                            <span>~ {currentPageIndex + 1} ~</span>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            {contentBody}
 
             {/* Bottom Navigation */}
             <div className="bg-[#170a04] h-16 flex items-center justify-between px-6 md:px-8 shrink-0 shadow-[0_-4px_15px_rgba(0,0,0,0.6)] border-t border-[#b88a44]/30 z-20">
               {viewMode === 'book' ? (
                 <>
-                  <button 
+                  <button
                     onClick={goToPrevPage}
                     disabled={currentPageIndex <= 0 || isSettingsView}
                     className="brass-btn w-11 h-11 flex items-center justify-center rounded-full disabled:opacity-30 disabled:active:scale-100 active:scale-95 transition-transform"
@@ -697,9 +964,9 @@ export const JournalSheet: React.FC = () => {
                   >
                     <ChevronLeft size={22} className="text-[#f4d093]" />
                   </button>
-                  
+
                   <div className="flex items-center gap-3">
-                    <button 
+                    <button
                       onClick={() => {
                         Haptics.impactAsync('light');
                         flushCurrentPage();
@@ -713,7 +980,7 @@ export const JournalSheet: React.FC = () => {
                       <span className="hidden sm:inline">{t('journal.myBooks')}</span>
                     </button>
 
-                    <button 
+                    <button
                       onClick={toggleSettings}
                       className={`brass-btn w-11 h-11 flex items-center justify-center rounded-full active:scale-95 transition-transform ${isSettingsView ? 'ring-2 ring-[#f4d093]' : ''}`}
                       title={isSettingsView ? t('journal.backToJournal') : t('journal.journalSettings')}
@@ -721,8 +988,8 @@ export const JournalSheet: React.FC = () => {
                       {isSettingsView ? <BookOpen size={20} className="text-[#f4d093]" /> : <Settings size={20} className="text-[#f4d093]" />}
                     </button>
                   </div>
-                  
-                  <button 
+
+                  <button
                     onClick={goToNextPage}
                     disabled={isSettingsView}
                     className="brass-btn w-11 h-11 flex items-center justify-center rounded-full disabled:opacity-30 disabled:active:scale-100 active:scale-95 transition-transform"
@@ -734,7 +1001,7 @@ export const JournalSheet: React.FC = () => {
               ) : (
                 <div className="w-full flex items-center justify-between">
                   <span className="text-xs text-[#f4d093]/70 font-crest">
-                    Toplam {notebooks.length} Defter
+                    {t('journal.totalBooksPrefix')} {notebooks.length} {t('journal.totalBooksSuffix')}
                   </span>
                   <button
                     onClick={() => {

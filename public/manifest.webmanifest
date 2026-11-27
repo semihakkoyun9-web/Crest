@@ -1,0 +1,19 @@
+{
+  "name": "Crest — Hedef Takibi & Günlük",
+  "short_name": "Crest",
+  "description": "Çevrimdışı çalışan deri defter temalı hedef takibi, notlar, görevler ve günlük uygulaması.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#1e1007",
+  "theme_color": "#2c1609",
+  "icons": [
+    {
+      "src": "/crest-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

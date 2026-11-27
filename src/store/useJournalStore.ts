@@ -16,7 +16,7 @@ interface JournalState {
   
   loadNotebooks: () => Promise<void>;
   selectNotebook: (notebook: Notebook) => Promise<void>;
-  createNotebook: (title: string, coverColor?: Notebook['cover_color']) => Promise<Notebook>;
+  createNotebook: (title: string, coverColor?: Notebook['cover_color'], paperType?: Notebook['paper_type']) => Promise<Notebook>;
   updateNotebookDetails: (id: string, updates: Partial<Omit<Notebook, 'id' | 'created_at'>>) => Promise<void>;
   deleteNotebookItem: (id: string) => Promise<void>;
 
@@ -93,8 +93,8 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     }
   },
 
-  createNotebook: async (title, coverColor = 'espresso') => {
-    const newNb = await db.addNotebook(title.trim() || 'Yeni Defter', coverColor);
+  createNotebook: async (title, coverColor = 'espresso', paperType = 'ruled') => {
+    const newNb = await db.addNotebook(title.trim() || 'Yeni Defter', coverColor, paperType);
     const firstPage = await db.addJournalPage('', 0, newNb.id);
     const { notebooks } = get();
     const updated = [...notebooks, newNb];

@@ -13,21 +13,29 @@ export const requestNotificationPermission = async () => {
   return false;
 };
 
+const MAX_TIMEOUT_MS = 2_147_483_647; // ~24.8 days (32-bit signed int max)
+
 export const scheduleLocalNotification = (title: string, body: string, targetDate: Date) => {
   const timeToWait = targetDate.getTime() - Date.now();
   
   if (timeToWait <= 0) return;
 
-  // In a real mobile app using Expo, we would use expo-notifications.
-  // Here in the web environment, we simulate it with a timeout.
+  // Prevent 32-bit setTimeout overflow for dates more than ~24.8 days away
+  if (timeToWait > MAX_TIMEOUT_MS) {
+    setTimeout(() => {
+      scheduleLocalNotification(title, body, targetDate);
+    }, MAX_TIMEOUT_MS);
+    return;
+  }
+
   setTimeout(() => {
-    if (Notification.permission === 'granted') {
+    if ('Notification' in window && Notification.permission === 'granted') {
       new Notification(title, {
         body,
         icon: '/favicon.ico'
       });
-    } else {
-      // Fallback for when notifications aren't allowed but app is open
+    } else if (document.visibilityState === 'visible') {
+      // Fallback only when app is actively open
       alert(`${title}\n${body}`);
     }
   }, timeToWait);

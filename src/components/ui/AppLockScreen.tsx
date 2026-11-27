@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Shield, Lock, Delete, KeyRound } from 'lucide-react';
+import { Lock, Delete, KeyRound } from 'lucide-react';
+import { CrestLogo } from './CrestLogo';
 import { Haptics } from '../../utils/haptics';
 import { t } from '../../locales';
 
@@ -13,49 +14,67 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({ onUnlock, correctP
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
 
-  const handleDigit = (digit: string) => {
-    if (pin.length >= 4) return;
-    Haptics.impactAsync('light');
-    const newPin = pin + digit;
-    setPin(newPin);
-    setError(false);
+  const handleDigit = useCallback((digit: string) => {
+    setPin((prev) => {
+      if (prev.length >= 4) return prev;
+      Haptics.impactAsync('light');
+      const newPin = prev + digit;
+      setError(false);
 
-    if (newPin.length === 4) {
-      if (newPin === correctPin) {
-        Haptics.notificationAsync('success');
-        setTimeout(() => {
-          onUnlock();
-        }, 150);
-      } else {
-        Haptics.notificationAsync('error');
-        setError(true);
-        setTimeout(() => {
-          setPin('');
-          setError(false);
-        }, 800);
+      if (newPin.length === 4) {
+        if (newPin === correctPin) {
+          Haptics.notificationAsync('success');
+          setTimeout(() => {
+            onUnlock();
+          }, 150);
+        } else {
+          Haptics.notificationAsync('error');
+          setError(true);
+          setTimeout(() => {
+            setPin('');
+            setError(false);
+          }, 800);
+        }
       }
-    }
-  };
+      return newPin;
+    });
+  }, [correctPin, onUnlock]);
 
-  const handleDelete = () => {
+  const handleDelete = useCallback(() => {
     Haptics.impactAsync('light');
     setPin(prev => prev.slice(0, -1));
     setError(false);
-  };
+  }, []);
 
-  const handleClear = () => {
+  const handleClear = useCallback(() => {
     Haptics.impactAsync('medium');
     setPin('');
     setError(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key >= '0' && e.key <= '9') {
+        handleDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        handleDelete();
+      } else if (e.key === 'Escape') {
+        handleClear();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleDigit, handleDelete, handleClear]);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#1e1007] bg-steampunk-leather flex flex-col items-center justify-between p-6 md:p-8 select-none overflow-hidden">
-      {/* Top Header / Shield */}
-      <div className="flex flex-col items-center mt-8 md:mt-12 space-y-3">
-        <div className="w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-gradient-to-b from-[#5a3518] to-[#251307] border-2 border-[#b88a44] flex items-center justify-center shadow-2xl relative">
-          <Shield size={36} className="text-[#f4d093] fill-[#4a2d18]/50 drop-shadow-lg" />
-          <Lock size={18} className="text-[#f4d093] absolute bottom-3 right-3" />
+      {/* Top Header / Crest Logo */}
+      <div className="flex flex-col items-center mt-8 md:mt-12 space-y-2.5">
+        <div className="relative">
+          <CrestLogo size={68} className="md:w-20 md:h-20" />
+          <div className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#251307] border border-[#b88a44] flex items-center justify-center shadow-lg">
+            <Lock size={14} className="text-[#f4d093]" />
+          </div>
         </div>
         <h1 className="text-3xl md:text-4xl gold-gradient-text font-bold tracking-widest">CREST</h1>
         <p className="text-xs md:text-sm font-crest text-[#d4b58a] tracking-wider uppercase">

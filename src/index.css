@@ -40,7 +40,6 @@ html, body {
     inset 0 0 10px rgba(0,0,0,0.9),
     0 0 0 2px #2a1608,
     0 5px 15px rgba(0,0,0,0.8);
-  position: relative;
   transform: translateZ(0);
 }
 .brass-btn::after {
@@ -49,6 +48,7 @@ html, body {
   inset: -6px;
   border-radius: 50%;
   border: 1px solid rgba(184, 138, 68, 0.3);
+  pointer-events: none;
 }
 
 .leather-tab {
@@ -101,15 +101,47 @@ html, body {
 
 .sticky-tape {
   position: absolute;
-  top: -10px;
+  top: -11px;
   left: 50%;
-  transform: translateX(-50%) rotate(-2deg);
-  width: 50px;
+  transform: translateX(-50%) rotate(-1.5deg);
+  width: 56px;
   height: 20px;
-  background: rgba(255, 255, 255, 0.5);
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-  backdrop-filter: blur(1px);
-  z-index: 5;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 252, 240, 0.58) 0%,
+    rgba(245, 238, 220, 0.42) 55%,
+    rgba(255, 252, 240, 0.52) 100%
+  );
+  border-left: 1px dashed rgba(139, 90, 43, 0.16);
+  border-right: 1px dashed rgba(139, 90, 43, 0.16);
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  backdrop-filter: blur(1.5px);
+  z-index: 10;
+}
+
+.sticky-note-paper {
+  position: relative;
+  box-shadow:
+    0 1px 1px rgba(44, 30, 22, 0.12),
+    0 6px 14px rgba(44, 30, 22, 0.22),
+    0 12px 22px -10px rgba(44, 30, 22, 0.35),
+    inset 0 18px 18px -18px rgba(44, 30, 22, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.sticky-note-paper::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image:
+    repeating-linear-gradient(0deg, rgba(120, 82, 42, 0.025) 0px, rgba(120, 82, 42, 0.025) 1px, transparent 1px, transparent 4px),
+    radial-gradient(circle at 20% 15%, rgba(255, 255, 255, 0.28) 0%, transparent 55%),
+    radial-gradient(circle at 85% 90%, rgba(44, 30, 22, 0.09) 0%, transparent 45%);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .paper-ruled {
@@ -167,4 +199,49 @@ html, body {
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Leather Notebook Hanging Ribbon Bookmarks */
+.ribbon-wrapper {
+  filter: drop-shadow(0 6px 6px rgba(0, 0, 0, 0.7));
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
+}
+
+.ribbon-wrapper:hover {
+  filter: drop-shadow(0 8px 8px rgba(0, 0, 0, 0.8));
+}
+
+.ribbon-bookmark {
+  position: relative;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 12px), 0 100%);
+  background-image:
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.32) 0%, rgba(0, 0, 0, 0.05) 14%, rgba(255, 255, 255, 0.06) 55%, rgba(0, 0, 0, 0.18) 100%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.04) 0px, rgba(255, 255, 255, 0.04) 1px, transparent 1px, transparent 3px);
+  box-shadow:
+    inset 2px 0 0 rgba(244, 208, 147, 0.22),
+    inset -2px 0 0 rgba(244, 208, 147, 0.22);
+  transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
+}
+
+.ribbon-bookmark::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 12px;
+  left: 5px;
+  right: 5px;
+  border-left: 1px dashed rgba(244, 208, 147, 0.28);
+  border-right: 1px dashed rgba(244, 208, 147, 0.28);
+  pointer-events: none;
+}
+
+.ribbon-bookmark.active {
+  box-shadow:
+    inset 2px 0 0 rgba(244, 208, 147, 0.55),
+    inset -2px 0 0 rgba(244, 208, 147, 0.55);
+}
+
+.ribbon-bookmark.active::before {
+  border-left-color: rgba(244, 208, 147, 0.55);
+  border-right-color: rgba(244, 208, 147, 0.55);
 }

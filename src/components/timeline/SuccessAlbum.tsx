@@ -5,6 +5,7 @@ import { Image as ImageIcon, Award, Trash2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { t } from '../../locales';
 import { getFontFamilyCSS } from '../../constants/typography';
+import { askConfirm } from '../../store/useFeedbackStore';
 
 interface SuccessAlbumProps {
   goal: Goal;
@@ -49,8 +50,18 @@ export const SuccessAlbum: React.FC<SuccessAlbumProps> = ({ goal }) => {
                   {new Date(log.created_at).toLocaleString()}
                 </span>
                 <button 
-                  onClick={() => deleteGoalLog(goal.id, log.id)} 
-                  className="text-[#8C3123] hover:text-red-700 p-1"
+                  onClick={async () => {
+                    const ok = await askConfirm({
+                      title: t('goals.deleteLog'),
+                      message: t('goals.deleteLogConfirm'),
+                      confirmLabel: t('app.delete'),
+                      danger: true,
+                    });
+                    if (ok) {
+                      deleteGoalLog(goal.id, log.id);
+                    }
+                  }} 
+                  className="text-[#8C3123] hover:text-red-700 p-1 cursor-pointer"
                   title={t('goals.deleteLog')}
                 >
                   <Trash2 size={16} />

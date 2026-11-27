@@ -10,10 +10,25 @@ interface GoalState {
   completedGoalsCount: number;
   isLoading: boolean;
   loadGoals: () => Promise<void>;
-  createGoal: (title: string, isTimed: boolean, endDate?: string) => Promise<void>;
-  updateGoal: (id: string, updates: { title?: string; is_timed?: boolean; end_date?: string | null }) => Promise<void>;
+  createGoal: (
+    title: string,
+    isTimed: boolean,
+    endDate?: string,
+    extra?: { priority?: Goal['priority']; category?: Goal['category'] }
+  ) => Promise<Goal>;
+  updateGoal: (
+    id: string,
+    updates: {
+      title?: string;
+      is_timed?: boolean;
+      end_date?: string | null;
+      priority?: Goal['priority'];
+      category?: Goal['category'];
+    }
+  ) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
   completeGoal: (id: string) => Promise<void>;
+  reopenGoal: (id: string) => Promise<void>;
   loadLogsForGoal: (goalId: string) => Promise<void>;
   addLogToGoal: (goalId: string, content: string, imageUri?: string | null, style?: { font_family?: string, font_size?: number, is_bold?: boolean, is_italic?: boolean }) => Promise<void>;
   deleteGoalLog: (goalId: string, logId: string) => Promise<void>;
@@ -28,10 +43,24 @@ export const useGoalStore = create<GoalState>((set, get) => ({
   loadGoals: async () => {
     set({ isLoading: true });
     try {
-      const goals = await db.getGoals();
-      const stats = await db.getStats();
+      const [goals, allLogs, stats] = await Promise.all([
+        db.getGoals(),
+        db.getAllGoalLogs(),
+        db.getStats(),
+      ]);
+
+      const groupedLogs: Record<string, GoalLog[]> = {};
+      for (const log of allLogs) {
+        if (!groupedLogs[log.goal_id]) groupedLogs[log.goal_id] = [];
+        groupedLogs[log.goal_id].push(log);
+      }
+      for (const key of Object.keys(groupedLogs)) {
+        groupedLogs[key].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+      }
+
       set({ 
         goals: goals.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
+        goalLogs: groupedLogs,
         completedGoalsCount: stats.completed_goals
       });
       
@@ -51,12 +80,14 @@ export const useGoalStore = create<GoalState>((set, get) => ({
     }
   },
 
-  createGoal: async (title, isTimed, endDate) => {
+  createGoal: async (title, isTimed, endDate, extra) => {
     const newGoal = await db.addGoal({
       title,
       is_timed: isTimed,
       end_date: endDate || null,
       status: 'active',
+      priority: extra?.priority || 'medium',
+      category: extra?.category || 'personal',
     });
     
     if (isTimed && endDate) {
@@ -68,6 +99,7 @@ export const useGoalStore = create<GoalState>((set, get) => ({
     }
     
     set((state) => ({ goals: [newGoal, ...state.goals] }));
+    return newGoal;
   },
 
   updateGoal: async (id, updates) => {
@@ -78,13 +110,20 @@ export const useGoalStore = create<GoalState>((set, get) => ({
   },
 
   deleteGoal: async (id) => {
+    const existing = get().goals.find((g) => g.id === id);
     await db.deleteGoal(id);
+    let updatedCount = get().completedGoalsCount;
+    if (existing?.status === 'completed') {
+      const newStats = await db.decrementCompletedGoals();
+      updatedCount = newStats.completed_goals;
+    }
     set((state) => {
       const newLogs = { ...state.goalLogs };
       delete newLogs[id];
       return {
         goals: state.goals.filter((g) => g.id !== id),
         goalLogs: newLogs,
+        completedGoalsCount: updatedCount,
       };
     });
   },
@@ -94,6 +133,15 @@ export const useGoalStore = create<GoalState>((set, get) => ({
     const newStats = await db.incrementCompletedGoals();
     set((state) => ({
       goals: state.goals.map((g) => (g.id === id ? { ...g, status: 'completed' } : g)),
+      completedGoalsCount: newStats.completed_goals
+    }));
+  },
+
+  reopenGoal: async (id) => {
+    await db.updateGoalStatus(id, 'active');
+    const newStats = await db.decrementCompletedGoals();
+    set((state) => ({
+      goals: state.goals.map((g) => (g.id === id ? { ...g, status: 'active' } : g)),
       completedGoalsCount: newStats.completed_goals
     }));
   },
